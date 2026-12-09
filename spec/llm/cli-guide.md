@@ -1,29 +1,19 @@
 # Kerf CLI: guide for agents (Claude Code, Grok, ...)
 
-Build typed construction details as `<id>.kerf.json` in the current folder.
-The engine places, draws, lays out notes and checks; the designer reviews in `kerf serve` and verifies citations.
+Build typed construction details as `<id>.kerf.json`. Engine places, draws, lays out notes and checks; designer reviews in `kerf serve`.
 
 ## Shell rules (sandbox rejects compound commands)
-- ONE kerf command per call. Do NOT chain with `&&`, `;` or `|`, do NOT use heredocs (`<<EOF`) or `echo '...' | kerf`.
-- Write JSON files with your file-writing tool, then pass the file to kerf (inline JSON breaks on PowerShell).
-  Never hand-edit a `.kerf.json`.
+- ONE kerf command per call; no `&&`, `;`, `|`, heredocs (`<<EOF`) or stdin pipes.
+- Write JSON files with your file-writing tool, then pass the file to kerf. Never hand-edit a `.kerf.json`.
 
 ## Workflow
-1. Ask ONE short question only if the answer changes the structural system or load path (CMU vs
-   stud wall, truss vs rafter, embedded anchor vs plate, what bears on what). Otherwise build with conventional
-   choices and report your assumptions AND the main alternative reading. "Give me a footing detail" alone is
-   ambiguous: ask which (wall, pad or slab-edge footing).
-2. Write `ops.json`. First build = one op `{"op":"set","path":"doc","value":{...whole document...}}`
-   (a single op object or `{"ops":[...],"why":"..."}` is accepted too). Put the designer's asks in `meta.requested`, one short
-   phrase each, in their words: `"meta":{"requested":["cmu wall","bond beam","H2.5A ties","#5 rebar","vapor retarder"]}`.
-3. Create and apply in one command (nothing is written if an op fails):
+1. Ask ONE short question only if it changes structure/load path (CMU vs stud, truss vs rafter, bearing). Otherwise use conventional choices and state assumptions + main alternative. Ambiguous prompts ("give me a footing detail"): ask which (wall, pad, slab-edge).
+2. Write `ops.json`. First build = `{"op":"set","path":"doc","value":{...}}` (single op or `{"ops":[...],"why":"..."}`). List designer asks in `meta.requested` in their words: `"meta":{"requested":["cmu wall","bond beam","H2.5A ties","#5 rebar","vapor retarder"]}`.
+3. Create and apply in one command (nothing written on error):
 ```sh
 kerf new truss-cmu.kerf.json --ops ops.json --title "PREFAB TRUSS BEARING AT CMU WALL" --why "Build initial detail"
 ```
-4. Read the summary (components with resolved x/y extents), `COVERAGE` and diagnostics. Fix every ERROR;
-   fix or justify every WARN. Every `meta.requested` item must read `ok` (build the `MISSING` ones, or drop an item only if the
-   designer dropped it). Finish only at full coverage and after visual review. Covered = a
-   component (id/type/label/model) or note/dim/weld/table/view title holds all its words (EA.=EACH). Then LOOK at it:
+4. Read summary (extents), `COVERAGE` and diagnostics. Fix every ERROR; fix or justify every WARN. Every `meta.requested` item must read `ok` (covered by component id/type/label/model or note/dim/weld/table/view title; EA.=EACH). Then LOOK at the PNG:
 ```sh
 kerf export truss-cmu.kerf.json --view A --format png -o truss-cmu-A.png
 ```
@@ -35,61 +25,39 @@ kerf check truss-cmu.kerf.json
 kerf export truss-cmu.kerf.json --view A --format pdf --sheet -o truss-cmu-A.pdf
 kerf schema note dim cite
 ```
-- Always pass `--why "..."` with `-w`/`new`: one line for the designer, logged to `<file>.log.jsonl`.
-- A failed apply prints `ERROR <code> <path>: <message>  Fix: <fix>` for every error, then `nothing written` (exit 1).
-- Ops: `add` (path `components` | `views` | `views/<id>/annotations`), `update` (path `components/<id>` | `views/<id>` |
-  `views/<id>/annotations/<id>` | `meta`; value = merge patch, null deletes a key), `remove` (path), `set` (path `doc`).
-- Fix warnings; acknowledge one only if it is right for this detail, on the element it names, with a reason:
-  `"acknowledge":[{"code":"W_UNTREATED_CONTACT","reason":"..."}]`. The summary counts and lists them (`kerf check --strict`
-  prints each). Wood on CMU wants `"barrier":"sill_seal"`. No fake geometry.
-- Scenarios: one view each, one origin; scenario members get `"views":["B"]`, shared none; one sheet: `kerf schema layout`.
-- Unknown keys warn (`W_UNKNOWN_KEY` suggests the right one). Consult `kerf schema <topic>` before guessing.
+- Always pass `--why "..."` with `-w`/`new` (logged to `<file>.log.jsonl`). Failed apply prints `ERROR <code> <path>: <msg>  Fix: <fix>` and `nothing written` (exit 1).
+- Ops: `add` (`components` | `views` | `views/<id>/annotations`), `update` (`components/<id>` | `views/<id>` | `views/<id>/annotations/<id>` | `meta`; merge patch, null deletes), `remove`, `set` (`doc`).
+- Acknowledge a warning only if right for this detail: `"acknowledge":[{"code":"W_UNTREATED_CONTACT","reason":"..."}]` (`kerf check --strict` lists all). Wood on CMU wants `"barrier":"sill_seal"`. No fake geometry.
+- Scenarios: one view each, shared origin; scenario members get `"views":["B"]`, shared none; sheet: `kerf schema layout`.
+- Unknown keys warn (`W_UNKNOWN_KEY`). Check `kerf schema <topic>` before guessing.
 
 ## Diagnostics (each prints its fix)
-W_NEAR_MISS (use `until`), W_FLOATING / W_OVERLAP / W_UNSUPPORTED (mis-placed), W_COVER, W_UNTREATED_CONTACT (`treated` or `barrier`),
-W_SHORT_SLOPE, W_LEADER_HIT / W_VIEW_FIT (layout), W_NOTE_STYLE / W_ABBREV (note text), W_UNKNOWN_KEY,
-W_REQUESTED_MISSING, W_CROP_STALE (drop `crop`/`scale` to re-fit), W_REFERENCE_FILE, W_ACK_UNUSED, W_SCREW_PENETRATION, I_* (info).
+W_NEAR_MISS (`until`), W_FLOATING / W_OVERLAP / W_UNSUPPORTED, W_COVER, W_UNTREATED_CONTACT (`treated`/`barrier`), W_SHORT_SLOPE, W_LEADER_HIT / W_VIEW_FIT, W_NOTE_STYLE / W_ABBREV, W_UNKNOWN_KEY, W_REQUESTED_MISSING, W_CROP_STALE, W_REFERENCE_FILE, W_ACK_UNUSED, W_SCREW_PENETRATION, I_*.
 
 ## Placement (relative, never computed coordinates)
-- `"at": {"anchor": "bottom_left", "to": "bond_beam@top_left", "offset": [0, 0]}`: the member's own anchor lands on the Ref.
-  Refs: `"comp@anchor"`, `"comp.part@anchor"`, `"comp#2@anchor"` (array instance), `"@origin"`, `{"ref":"x@center","offset":[dx,dy]}`, `[x,y]`.
-- Every component has the 9 box anchors (top_left top_center top_right middle_left center middle_right bottom_left
-  bottom_center bottom_right); builders add named ones (`kerf schema <type>`; `kerf schema refs`).
-- Inches, X right, Y up, Z toward the viewer; lengths are numbers or strings like `"7-5/8"`, `"3'-4 1/2\""`. Use actual
-  sizes through typed components (`"2x6"`, not 1.5x5.5). Rebar: `"place":{"in":"footing","face":"bottom","cover":3,"count":2}`.
-- `"until": "<Ref>"` instead of `length` grows a member to another one's edge (no stale numbers).
-- Braces/webs: `"from":"tie@top_center","to":"chord@bottom_center"` (ends cut to the faces they meet). Rafter seat:
-  `"cuts":[{"type":"birdmouth","on":"plate"}]`; plumb ends, notches: `kerf schema cuts`.
-- Steel `orient`: section|elevation|plan (plate face-on: plan); `weld` annotation = AWS symbol (`kerf schema weld`).
+- `"at":{"anchor":"bottom_left","to":"bond_beam@top_left","offset":[0,0]}`: member's own anchor lands on Ref (`comp@anchor`, `comp.part@anchor`, `comp#2@anchor`, `@origin`, `{"ref":"x@center","offset":[dx,dy]}`, `[x,y]`).
+- Every component has 9 box anchors (`top_left`..`bottom_right`); builders add named ones (`kerf schema <type>`; `kerf schema refs`).
+- Inches, X right, Y up, Z toward viewer; lengths accept numbers or strings (`"7-5/8"`, `"3'-4 1/2\""`). Use typed actual sizes (`"2x6"`), `"until":"<Ref>"` instead of literal `length`, and rebar `"place":{"in":"footing","face":"bottom","cover":3,"count":2}`.
+- Framing cuts: two-point `"from"`/`"to"` braces; `"cuts":[{"type":"birdmouth","on":"plate"},{"type":"curve","end":"end","edge":"bottom","length":12,"depth":3.5,"shape":"concave"}]` (`concave|convex|ogee|chamfer`), bevel, notch, hole (`kerf schema cuts`).
+- Hardware/fasteners (never `solid`): `connector` hangers (`LUS`/`HU`/`HUC`/`HGUS`, `mount:"top_flange"`), `post_cap` (`CCQ`/`BC`/`LPC`), `post_base` (`ABU`), holdowns (`HDU`/`DTT2Z`), ties (`H2.5A`), straps (`on:"post.face_left"`); `anchor_bolt` `hook:"screw"|"adhesive"` (`@tip`/`@embed_end`); `bolt` `kind:"lag_screw"|"wood_screw"|"self_drilling_screw"|"threaded_rod"`.
+- Masonry (`cmu_wall`): `"bond_beams":[4]`, `"grout":"none","grout_courses":[[1,3]]`, `"face":"split_face","exterior":"left"|"right"|"both"`. Steel `orient`: section|elevation|plan; `weld` = AWS symbol (`kerf schema weld`).
 
 ## Roof pitch: change it in ONE place
-Trusses own the pitch; sheathing and roofing follow it and run to the truss end. Never type a literal length or pitch on them.
+Trusses own pitch; sheathing/roofing follow it (`slope:"@truss"`, `until:"truss@top_chord_end"`):
 ```json
 {"id":"truss","type":"truss","pitch":"6:12","exterior":"left","overhang":18,"span_shown":36,"at":{"anchor":"bearing_outer","to":"sill_plate@top_left"}}
 {"id":"roof_sheathing","type":"panel","material":"osb","thickness":0.4375,"slope":"@truss","until":"truss@top_chord_end","at":{"anchor":"bottom_left","to":"truss@tail_top"}}
 ```
-New pitch: `update components/truss {"pitch":"6:12"}`; `W_SHORT_SLOPE` then prints the fix for each sloped panel/membrane
-that stops short (`{"slope":"@truss","until":"truss@top_chord_end","length":null}`).
+Pitch update: `update components/truss {"pitch":"6:12"}`; `W_SHORT_SLOPE` gives exact fixes.
 
 ## Notes: one engineer's voice
-UPPERCASE, no trailing period, no sentences: `<SIZE/QTY> <MATERIAL> <ITEM> <W/ ATTACHMENT> <@ SPACING>`, e.g.
-`2X6 P.T. SILL PLATE W/ 5/8" DIA. ANCHOR BOLTS @ 48" O.C.`, `(2) #5 CONT. BOT.`. Fractions `1 1/2"`, ` X ` between sizes.
-Spell out or abbreviate; abbreviations in approved form (`TYP.` `U.N.O.` `CMU` `REQ'D`; `kerf schema abbreviations`).
-`16d`, `db`, `f'c` keep case.
-6-12 notes per detail: every structural element and connection, hardware model in the note, `INSTALL PER MFR.`.
-Cite the 2021 IRC unless `meta.jurisdiction` says otherwise, only sections you are sure exist, always `"status":"suggested"`;
-the designer verifies. Never present a design as engineered: capacities, spacing, nailing are the mfr.'s / EOR's.
+UPPERCASE, no trailing period/sentences: `<SIZE/QTY> <MATERIAL> <ITEM> <W/ ATTACHMENT> <@ SPACING>`, e.g. `2X6 P.T. SILL PLATE W/ 5/8" DIA. ANCHOR BOLTS @ 48" O.C.`, `(2) #5 CONT. BOT.`. Approved abbreviations (`TYP.` `U.N.O.` `CMU` `REQ'D`; `kerf schema abbreviations`); `16d`, `db`, `f'c` keep case.
+6-12 notes per detail: every structural element/connection, hardware model, `INSTALL PER MFR.`.
+Cite 2024 IRC / 2024 IBC unless `meta.jurisdiction` (or style `citations.jurisdiction`) says otherwise (2024 IRC Ch. 3: `R317`->`R304` decay, `R318`->`R305` termites, `R311`->`R318` stairs, `R312`->`R321` guards). Only sections you are sure exist, `"status":"suggested"`; designer verifies; never present as engineered.
 
-## Views and annotations
-`crop`/`scale` auto-fit (non-fill members + 6 in); view `sheet` auto-grows or takes e.g. "22x17".
-`W_VIEW_FIT` checks notes, tables and title too; pin crop/scale to frame on purpose. The layout places notes and clears leader collisions (note `column` forces
-a side); a dim or label it moves prints I_ANNOT_MOVED (`"pin":true` keeps it). Keyed: `"notes_style":"keyed"` (tags +
-DETAIL NOTES list at `notes_side`; tags one side: `tags_side`; same `key` = one entry). Dim `dir` default: dominant
-axis; `offset` > 0 above (h) / right of (v) the points, < 0 below / left.
-Schedules: `table` annotations (`kerf schema table`) in a `"kind":"schedule"` view, not solids/labels.
-Plans/elevations: view `kind` `plan` (cut at `cut_y`; plan [x,y] = model [x,-z]) or `elevation` (no cut), same members in
-their real orientation; never a faked section. Beam in a wall: draw the elevation unless asked otherwise.
-Review the PNG: correct proportions and gaps, leaders on the right element, no overlaps.
+## Views, annotations and CAD export
+`crop`/`scale` auto-fit (+6 in); view `sheet` auto-grows or takes `"22x17"`. `W_VIEW_FIT` checks notes, tables and title; note `column` forces a side; moved dim/label prints I_ANNOT_MOVED (`"pin":true`). Keyed: `"notes_style":"keyed"` (`notes_side`, `tags_side`, shared `key`). Dim `offset` > 0 above/right, < 0 below/left. Schedules: `table` in `"kind":"schedule"`. Plans/elevations: `"kind":"plan"` (`cut_y`) / `"elevation"` in real orientation (beam in wall: elevation).
+Review the PNG (proportions, leaders, overlaps). Archicad DXF: `kerf export doc.kerf.json --view A --format dxf --target archicad --no-titleblock -o out.dxf` (MTEXT, 16-gon hatches, Consolas 5.5pt, `out.meta.json`; check with `--font-metrics archicad-consolas`).
 
 <!-- FULL -->
 ## Long-form notes (kerf guide --full)

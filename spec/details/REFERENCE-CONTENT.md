@@ -5,7 +5,7 @@ Scope: US residential / light-commercial structural details. IRC and IBC only. T
 
 ## 0. How to read this file
 
-- Default code edition: **2021 IRC / 2021 IBC**. 2018 and 2024 differences are called out where known. 2024 section renumbering was NOT checked; re-verify numbers before printing them on drawings for a 2024-adopting jurisdiction.
+- Default code edition: **2024 IRC / 2024 IBC** (earlier reference details below were originally drafted under 2021 IRC/IBC). Key 2024 IRC Chapter 3 renumberings vs. 2021 IRC: **R317 → R304** (wood decay protection, e.g. R317.1 → R304.1), **R318 → R305** (termite protection), **R311 → R318** (means of egress / stairs R311.7 → R318.7), **R312 → R321** (guards and window fall protection). Structural chapters 4–8 (R403, R502, R602, R606, R703, R802) retained their numbering. Always verify section numbers against the adopted code edition before issuing drawings.
 - Every citation carries `{code, edition, section, confidence}`. Confidence legend:
   - **high** = text or section number seen in a primary/near-primary source this session (ICC, up.codes, manufacturer catalog) or I am certain of it.
   - **medium** = topic and approximate section number agree across sources/memory but the exact text or subsection was not seen.

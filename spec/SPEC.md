@@ -3369,3 +3369,55 @@ The first document section/elevation sets natural depth only for members it incl
 Other scenarios use the zero model datum. This limits legacy first-cut inheritance to its own scenario; later cut planes
 do not reposition geometry. Use explicit `z` for later scenarios that need a noncentral datum.
 Shared members still have one depth; use explicit `z` when several cuts must share physical geometry.
+
+---
+
+## 37. Archicad DXF export, font calibration, split-face CMU, curved timber, and 2024 code defaults
+
+### 37.1 Archicad DXF target (`--target archicad`), `--no-titleblock`, and `.meta.json`
+
+- `kerf export ... --target archicad` (default format `dxf`; also raw API `export` with `"target": "archicad"`) emits
+  CAD/BIM-ready DXF in model inches (`$INSUNITS = 1`), preserving the natural model origin `(0, 0)` and kerf's
+  `S-DETL-*` / `S-ANNO-*` layers and linetypes:
+  - Multi-line notes and standalone texts emit as `MTEXT` (never fragmented single-line `TEXT`), with group `71`
+    attachment points (`1` TopLeft for right-column notes, `3` TopRight for left-column notes anchored at
+    `leader_tail_x - gap`, `5` MiddleCenter, `8` BottomCenter for dimensions), explicit `\P` line breaks chunked at
+    250 bytes via group `3`/`1`, group `40` model cap height, group `41` box width headroom, and group `44` line
+    spacing factor (`line_spacing * 0.6` relative to DXF's 5/3 baseline pitch). Leaders remain `LWPOLYLINE` on
+    `S-ANNO-NOTE`.
+  - Solid circular fills (rebar dots, nail/bolt dots) and bulge hatches are flattened into clean simple outer polygon
+    `HATCH` boundaries (`91 = 1`, `72 = 0`, `>= 3` distinct vertices, non-zero area; 16-vertex closed polygons for
+    2-vertex bulge circles) so importers such as Archicad Tapir `CreateHatches` accept them directly. Patterned hatches
+    keep their DXF pattern names (`KERF-CONC`, `EARTH`, `ANSI31`, `KERF-GRAIN`, `KERF-LAM`, `KERF-GRAVEL`,
+    `KERF-SAND`), and `LWPOLYLINE` batt insulation loops retain bulge arcs.
+  - `$EXTMIN` / `$EXTMAX` include full rendered text bounding boxes in both `standard` and `archicad` targets.
+- `--no-titleblock` (API `"no_titleblock": true`) omits the entire `S-ANNO-TTLB` layer (detail bubble, title, scale
+  line, divider, and unverified-code footnote) and recomputes bounds and active layers.
+- Companion `.meta.json` sidecar (CLI `--meta <file>`, auto-written beside `-o <file>.dxf` when `--target archicad` is
+  used; API `export_meta`): schema `1.0` with `detail_id`, `view_id`, `title`, `units`, `scale_label`, `scale_denom`,
+  `paper_text_height_mm`, `model_bbox_in`, `total_bbox_in`, `recommended_pad_in`, `paper_size_mm`,
+  `unverified_citations`, `notes[]` (`id`, `text`, `lines`, `side`, `align`, `anchor_type`, `anchor_xy_in`, `bbox_in`,
+  `leader_pts_in`, `target`), and `dims[]` (`id`, `text`, `anchor_xy_in`, `rotation_deg`, `anchor_type`,
+  `needs_white_halo`).
+
+### 37.2 Text metric calibration and style-level default jurisdiction
+
+- `kerfstyle.json` adds `text.width_factor` (default `1.0`, range `0.5..=2.5`; scales text widths and sets DXF `STYLE`
+  group `41`) and `text.mono_width_ratio` (optional, range `0.3..=2.0`; measures every character at fixed
+  `ratio * cap_height` for monospace CAD fonts).
+- `--font-metrics archicad-consolas` on `kerf export` and `kerf check` (also auto-applied by `--target archicad` when
+  the style does not set `text.mono_width_ratio`) calibrates to Archicad 26 5.5 pt Consolas (`1.9403 mm` cap height,
+  `0.82` advance ratio, `1.60` line spacing, note gap `>= 1.0 * cap_height`, DXF font `"Consolas"`).
+- `kerfstyle.json` adds optional `citations.jurisdiction` (`{"code": "IBC", "edition": 2024}`) as a workspace fallback
+  when a document omits `meta.jurisdiction`. Default agent guidance targets **2024 IRC / 2024 IBC** (noting 2024 IRC
+  Chapter 3 renumbering: `R317`→`R304`, `R318`→`R305`, `R311`→`R318`, `R312`→`R321`).
+
+### 37.3 Split-face CMU, curved timber cuts, and fastener additions
+
+- `cmu_wall` adds `face: "smooth" | "split_face"` and `exterior: "left" | "right" | "both"` (deterministic fractured
+  split-face exterior shell profile with raked mortar joints while preserving the nominal wall box and anchors).
+- `lumber` `cuts` adds `{type: "curve", end: "start"|"end", edge: "bottom"|"top", length, depth, shape: "concave"|"convex"|"ogee"|"chamfer"}`
+  for decorative rafter tails, corbels, and timber eyebrows with lengthwise wood grain; `solid` adds `grain: bool` for
+  arbitrary wood shapes.
+- `connector` adds the `LPC` post-cap series (`LPC4Z`, `LPC6Z`, ...); `anchor_bolt` adds `@tip` and `@embed_end` named
+  anchors at `(0, -embed)` for embedment dimensioning.
