@@ -1,5 +1,6 @@
 use crate::geom::V2;
 use crate::math;
+use crate::style::Style;
 use alloc::vec::Vec;
 use core::f64::consts::PI;
 
@@ -11,16 +12,24 @@ pub struct Glyph {
 
 include!(concat!(env!("OUT_DIR"), "/font_data.rs"));
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Font {
     pub cap: f64,
     ascii: &'static [Glyph; 95],
+    pub width_factor: f64,
+    pub mono_ratio: Option<f64>,
 }
 
-static EMBEDDED: Font = Font { cap: CAP, ascii: &ASCII };
+#[allow(dead_code)]
+static EMBEDDED: Font = Font { cap: CAP, ascii: &ASCII, width_factor: 1.0, mono_ratio: None };
 
+#[allow(dead_code)]
 pub fn embedded() -> &'static Font {
     &EMBEDDED
+}
+
+pub fn for_style(st: &Style) -> Font {
+    Font { cap: CAP, ascii: &ASCII, width_factor: st.text_width_factor, mono_ratio: st.mono_width_ratio }
 }
 
 impl Font {
@@ -48,33 +57,44 @@ impl Font {
     }
 
     pub fn width_units(&self, text: impl AsRef<[u8]>) -> f64 {
+        if let Some(mr) = self.mono_ratio {
+            let count = utf8_iter(text.as_ref()).count() as f64;
+            return count * (mr * self.cap) * self.width_factor;
+        }
         let mut w = 0.0;
         for cp in utf8_iter(text.as_ref()) {
             w += self.glyph(cp).adv;
         }
-        w
+        if self.width_factor == 1.0 { w } else { w * self.width_factor }
     }
 
     pub fn strokes_of(&self, out: &mut Vec<Vec<V2>>, text: impl AsRef<[u8]>, h: f64) {
         let k = h / self.cap;
+        let wf = self.width_factor;
+        let mono_adv = self.mono_ratio.map(|mr| mr * self.cap * wf);
         let mut x = 0.0;
         for cp in utf8_iter(text.as_ref()) {
             let g = self.glyph(cp);
+            let adv = mono_adv.unwrap_or(if wf == 1.0 { g.adv } else { g.adv * wf });
+            let sx = if mono_adv.is_some() { if g.adv > 0.0 && g.adv > adv { adv / g.adv } else { 1.0 } } else { wf };
+            let ox = if mono_adv.is_some() { ((adv - g.adv * sx) * 0.5).max(0.0) } else { 0.0 };
             if cp == 0xB0 {
                 out.push(
                     (0..9)
                         .map(|i| {
                             let ang = f64::from(i) * PI / 4.0;
                             let p = V2::init(5.0 + 3.2 * math::cos(ang), 17.5 + 3.2 * math::sin(ang));
-                            V2::init((x + p.x) * k, p.y * k)
+                            V2::init((x + ox + p.x * sx) * k, p.y * k)
                         })
                         .collect(),
                 );
             }
             for s in g.strokes {
-                out.push(s.iter().map(|&[px, py]| V2::init((x + f64::from(px)) * k, f64::from(py) * k)).collect());
+                out.push(
+                    s.iter().map(|&[px, py]| V2::init((x + ox + f64::from(px) * sx) * k, f64::from(py) * k)).collect(),
+                );
             }
-            x += g.adv;
+            x += adv;
         }
     }
 }

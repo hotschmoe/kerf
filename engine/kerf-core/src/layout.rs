@@ -948,7 +948,8 @@ pub fn build_from_scene<'a>(doc: &Value, st: &'a Style, scene: &Scene, id: &str,
     let node = find_layout(doc, id)?;
     let li = doc.get("layouts").and_then(Value::arr).and_then(|ls| ls.iter().position(|l| core::ptr::eq(l, node)));
     let lay = parse(doc, node, li.unwrap_or(0), diags)?;
-    let font = font::embedded();
+    let font = font::for_style(st);
+    let font = &font;
     let views = lay.views();
     let all = doc.get("views").and_then(Value::arr).unwrap_or(&[]);
     let mut specs: Vec<ViewSpec> = Vec::new();
@@ -1187,6 +1188,7 @@ fn compose<'a>(
     d.crop = arr_box;
     d.detail_bounds = bounds;
     d.has_unverified = unverified;
+    d.unverified_count = built.iter().map(|b| b.d.unverified_count).sum();
     d.author = first.author.clone();
     d.project = first.project.clone();
     d.doc_title = first.doc_title.clone();

@@ -31,4 +31,22 @@ for (const format of ['svg', 'dxf', 'pdf', 'png']) {
   assert.equal(exported.status, 0, exported.stderr);
   assert.ok(fs.statSync(path.join(workspace, out)).size > 0, `${format} output is empty`);
 }
-console.log('cli: create, reject invalid edit, apply and export passed');
+// Archicad target DXF + auto .meta.json sidecar + --no-titleblock + --font-metrics
+const ac = run('export', 'detail.kerf.json', '--view', 'A', '--format', 'dxf', '--target', 'archicad', '--no-titleblock', '-o', 'detail-ac.dxf');
+assert.equal(ac.status, 0, ac.stderr);
+const acDxf = fs.readFileSync(path.join(workspace, 'detail-ac.dxf'), 'utf8');
+assert.ok(acDxf.includes('\nMTEXT\n'), 'archicad DXF should emit MTEXT');
+assert.ok(!acDxf.includes('\nTEXT\n'), 'archicad DXF should not emit single-line TEXT');
+assert.ok(!acDxf.includes('S-ANNO-TTLB'), '--no-titleblock should omit S-ANNO-TTLB');
+const acMeta = JSON.parse(fs.readFileSync(path.join(workspace, 'detail-ac.meta.json'), 'utf8'));
+assert.equal(acMeta.schema_version, '1.0');
+assert.equal(acMeta.units, 'in');
+assert.equal(acMeta.paper_text_height_mm, 1.9403);
+assert.equal(acMeta.model_bbox_in.length, 4);
+assert.equal(acMeta.total_bbox_in.length, 4);
+assert.equal(acMeta.paper_size_mm.length, 2);
+assert.ok(Array.isArray(acMeta.notes) && acMeta.notes.length > 0);
+assert.ok(Array.isArray(acMeta.dims) && acMeta.dims.length > 0);
+const acCheck = run('check', 'detail.kerf.json', '--font-metrics', 'archicad-consolas');
+assert.equal(acCheck.status, 0, acCheck.stderr);
+console.log('cli: create, reject invalid edit, apply, export, and archicad target passed');

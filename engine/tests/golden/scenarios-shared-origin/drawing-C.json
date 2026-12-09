@@ -42,4 +42,4 @@
 {"t":"text","layer":"S-ANNO-TTLB","pen":"anno","src":"title:C","s":"SCALE: NTS","x":-11.4846,"y":-30.995,"h":1.125,"rot":0,"align":"left","valign":"baseline"}
 ],
 "diagnostics":[],
-"acknowledged":[{"code":"W_UNTREATED_CONTACT","id":"b_sill","reason":"borate-treated sill on sill sealer per owner spec","message":"untreated wood 'b_sill' touches concrete 'shared_stem' (IRC R317.1 requires preservative-treated wood or a barrier where wood contacts concrete or masonry) (in views B, C)","fix":"set \"treated\": true on the wood member (or add a sill seal/barrier and note it)"}]}
+"acknowledged":[{"code":"W_UNTREATED_CONTACT","id":"b_sill","reason":"borate-treated sill on sill sealer per owner spec","message":"untreated wood 'b_sill' touches concrete 'shared_stem' (2024 IRC R304.1 / 2021 IRC R317.1 requires preservative-treated wood or a barrier where wood contacts concrete or masonry) (in views B, C)","fix":"set \"treated\": true on the wood member (or add a sill seal/barrier and note it)"}]}

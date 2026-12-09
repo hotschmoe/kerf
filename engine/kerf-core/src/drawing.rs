@@ -139,6 +139,34 @@ pub struct LayerDef {
 }
 
 #[derive(Clone, Debug)]
+pub struct NoteMeta {
+    pub id: String,
+    pub text: String,
+    pub lines: Vec<String>,
+    pub side: String,
+    pub align: String,
+    pub anchor_type: String,
+    pub anchor_xy_in: [f64; 2],
+    pub bbox_in: [f64; 4],
+    pub leader_pts_in: Vec<[f64; 2]>,
+    pub target: String,
+    pub h: f64,
+    pub box_w: f64,
+    pub layer: String,
+    pub pen: Pen,
+}
+
+#[derive(Clone, Debug)]
+pub struct DimMeta {
+    pub id: String,
+    pub text: String,
+    pub anchor_xy_in: [f64; 2],
+    pub rotation_deg: f64,
+    pub anchor_type: String,
+    pub needs_white_halo: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct Drawing<'a> {
     pub doc: String,
     pub view: String,
@@ -158,6 +186,9 @@ pub struct Drawing<'a> {
     pub date: String,
     pub code_basis: String,
     pub has_unverified: bool,
+    pub unverified_count: u32,
+    pub notes_meta: Vec<NoteMeta>,
+    pub dims_meta: Vec<DimMeta>,
     pub crop: geom::Box,
     pub detail_bounds: geom::Box,
     pub author: String,
@@ -206,6 +237,9 @@ impl<'a> Drawing<'a> {
             date: String::new(),
             code_basis: String::new(),
             has_unverified: false,
+            unverified_count: 0,
+            notes_meta: Vec::new(),
+            dims_meta: Vec::new(),
             crop: geom::Box::default(),
             detail_bounds: geom::Box::default(),
             author: String::new(),
@@ -217,6 +251,26 @@ impl<'a> Drawing<'a> {
             cells: Vec::new(),
             sheet_size: None,
         }
+    }
+
+    /// Omit the entire titleblock / title bubble layer (`S-ANNO-TTLB`, `title:*`, `footnote`, `sheet`)
+    /// and recompute bounds and active layers.
+    pub fn strip_titleblock(&mut self, font: &crate::font::Font) {
+        let title_layer = self.style.layer_name(crate::pen::LayerKey::Title);
+        self.items.retain(|it| {
+            it.layer() != title_layer
+                && !it.src().starts_with("title:")
+                && it.src() != "footnote"
+                && it.src() != "sheet"
+        });
+        let mut b = crate::annot::items_box(font, &self.items);
+        if !self.crop.is_empty() {
+            b.add_box(self.crop);
+        }
+        if !b.is_empty() {
+            self.bounds = [b.x0, b.y0, b.x1, b.y1];
+        }
+        self.layers = crate::drawview::collect_layers(&self.items, self.style);
     }
 }
 

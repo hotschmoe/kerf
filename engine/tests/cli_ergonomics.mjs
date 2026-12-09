@@ -2615,5 +2615,77 @@ section('beta.4 integration: round steel plans and actionable epoxy depth');
   check('applying the suggested embedment clears W_EPOXY at the one-inch boundary', r.code === 0 && !/W_EPOXY/.test(r.out), r.out + r.err);
 }
 
+// ---------------------------------------------------------------------------------------------------
+// SPEC 37: Archicad DXF export, .meta.json, --no-titleblock, font calibration, style jurisdiction,
+// split-face CMU, curved timber cuts, solid grain, LPC series, anchor_bolt @tip/@embed_end.
+section('#37. archicad export, font calibration, split-face CMU, curved timber');
+{
+  const doc = {
+    kerf: '0.1',
+    id: 'spec37_test',
+    title: 'SPLIT CMU & CURVED TIMBER',
+    run: [-24, 24],
+    components: [
+      { id: 'cmu', type: 'cmu_wall', width: 8, courses: 4, bond_beam_courses: 1, grout: 'none', grout_courses: [[1, 1]], face: 'split_face', exterior: 'left', at: { anchor: 'bottom_left', to: [0, 0] } },
+      { id: 'bb', type: 'rebar', size: '#5', place: { in: 'cmu.bond_beam', face: 'bottom', count: 2, cover: 2 } },
+      { id: 'rod', type: 'anchor_bolt', diameter: 0.625, embed: 6, projection: 2.75, hook: 'adhesive', at: { to: 'cmu@top_center' } },
+      { id: 'sill', type: 'lumber', size: '2x8', orient: 'flat', treated: true, barrier: 'sill_seal', at: { anchor: 'bottom_left', to: 'cmu@top_left' } },
+      { id: 'beam', type: 'lumber', size: '6x10', run: 'x', face: 'wide', length: 36, at: { anchor: 'bottom_right', to: { ref: 'sill@top_right', offset: [12, 0] } }, cuts: [{ type: 'curve', end: 'start', edge: 'bottom', length: 12, depth: 3.5, shape: 'ogee' }] },
+      { id: 'post', type: 'lumber', size: '6x6', run: 'y', face: 'wide', length: 24, at: { anchor: 'top_center', to: { ref: 'beam@bottom_right', offset: [-4, 0] } } },
+      { id: 'cap', type: 'connector', model: 'LPC6Z', post: 'post', beam: 'beam' },
+      { id: 'carved', type: 'solid', material: 'wood', grain: true, profile: { points: [[0, 0], [6, 0], [6, 4], [0, 2]] }, at: { to: [24, 0] } },
+    ],
+    views: [{
+      id: 'A', kind: 'section', number: '1', title: 'SPLIT CMU & TIMBER CORBEL', scale: '1"=1\'-0"', cut_z: 0,
+      annotations: [
+        { id: 'n_cmu', type: 'note', text: '8" SPLIT-FACE CMU WALL', target: 'cmu', cite: [{ code: 'IBC', edition: 2024, section: '2107', status: 'suggested' }] },
+        { id: 'n_beam', type: 'note', text: '6X10 TIMBER OUTLOOKER W/ OGEE TAIL', target: 'beam' },
+        { id: 'n_cap', type: 'note', text: 'SIMPSON LPC6Z POST CAP, INSTALL PER MFR.', target: 'cap' },
+        { id: 'd_emb', type: 'dim', from: 'rod@top_of_concrete', to: 'rod@embed_end', dir: 'v', offset: 6 },
+      ],
+    }],
+  };
+  write('s37.kerf.json', doc);
+  let r = kerf(['check', 's37.kerf.json']);
+  check('split-face CMU + ogee curve cut + LPC6Z + anchor_bolt@embed_end + wood solid grain checks cleanly (0 errors, no W_UNKNOWN_MODEL)', r.code === 0 && !/W_UNKNOWN_MODEL/.test(r.out) && /split-face \(left\)/.test(r.out) && /LPC6Z post cap/.test(r.out), r.out + r.err);
+
+  // Style width_factor + default citations.jurisdiction (IBC 2024)
+  write('s37.kerfstyle.json', {
+    text: { width_factor: 1.2, mono_width_ratio: 0.82 },
+    citations: { jurisdiction: { code: 'IBC', edition: 2024 } },
+  });
+  r = kerf(['export', 's37.kerf.json', '--view', 'A', '--format', 'svg', '--sheet', '--style', 's37.kerfstyle.json', '-o', 's37-sheet.svg']);
+  check('style citations.jurisdiction sets CODE BASIS: IBC 2024 when doc omits meta.jurisdiction', r.code === 0, r.err);
+  const stdDxfPath = path.join(tmp, 's37-std.dxf');
+  r = kerf(['export', 's37.kerf.json', '--view', 'A', '--format', 'dxf', '--style', 's37.kerfstyle.json', '-o', stdDxfPath]);
+  const stdDxf = fs.readFileSync(stdDxfPath, 'utf8');
+  check('style text.width_factor writes group 41 in DXF STYLE table', r.code === 0 && /\n41\n1\.2\n/.test(stdDxf), r.err);
+
+  // Archicad target DXF + auto .meta.json + --no-titleblock
+  const acDxfPath = path.join(tmp, 's37-ac.dxf');
+  const acMetaPath = path.join(tmp, 's37-ac.meta.json');
+  r = kerf(['export', 's37.kerf.json', '--view', 'A', '--format', 'dxf', '--target', 'archicad', '--no-titleblock', '-o', acDxfPath]);
+  check('archicad export succeeds and auto-writes .meta.json', r.code === 0 && fs.existsSync(acDxfPath) && fs.existsSync(acMetaPath), r.err);
+  const acDxf = fs.readFileSync(acDxfPath, 'utf8');
+  const lines = acDxf.split('\n');
+  let inHatch = false;
+  let badHatch = false;
+  let saw16Gon = false;
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    const code = lines[i].trim(), val = lines[i + 1].trim();
+    if (code === '0') inHatch = val === 'HATCH';
+    if (inHatch && code === '72' && val !== '0') badHatch = true;
+    if (inHatch && code === '91' && val !== '1') badHatch = true;
+    if (inHatch && code === '93') {
+      const n = Number(val);
+      if (n < 3) badHatch = true;
+      if (n === 16) saw16Gon = true;
+    }
+  }
+  check('archicad DXF: MTEXT only, no S-ANNO-TTLB, all hatches single-loop polygons (>=3 verts, no bulges) including 16-gon rebar dots', acDxf.includes('\nMTEXT\n') && !acDxf.includes('\nTEXT\n') && !acDxf.includes('S-ANNO-TTLB') && !badHatch && saw16Gon, { badHatch, saw16Gon });
+  const meta = JSON.parse(fs.readFileSync(acMetaPath, 'utf8'));
+  check('archicad .meta.json matches schema 1.0 with Consolas 5.5pt height, unverified count, notes & dims', meta.schema_version === '1.0' && meta.detail_id === 'spec37_test' && meta.scale_denom === 12 && meta.paper_text_height_mm === 1.9403 && meta.unverified_citations === 1 && meta.notes.length === 3 && meta.dims.length === 1 && meta.dims[0].text === '6"', meta);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

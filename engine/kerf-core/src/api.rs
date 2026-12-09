@@ -56,10 +56,22 @@ fn done(bytes: Vec<u8>) -> Output {
     Output { ok: true, bytes }
 }
 
-pub const FN_NAMES: [&str; 11] =
-    ["version", "help", "catalog", "schema", "fmt", "check", "apply", "inspect", "drawing", "mesh", "export"];
+pub const FN_NAMES: [&str; 12] = [
+    "version",
+    "help",
+    "catalog",
+    "schema",
+    "fmt",
+    "check",
+    "apply",
+    "inspect",
+    "drawing",
+    "mesh",
+    "export",
+    "export_meta",
+];
 
-const HELP_ROWS: [[&str; 3]; 11] = [
+const HELP_ROWS: [[&str; 3]; 12] = [
     ["version", "{}", "{engine, version, spec}"],
     ["help", "{}", "this list"],
     ["catalog", "{format?: \"json\"|\"markdown\"}", "the component catalog (json default)"],
@@ -92,8 +104,13 @@ const HELP_ROWS: [[&str; 3]; 11] = [
     ["mesh", "{doc, style?, include_fills?: bool}", "mesh JSON for 3D viewers"],
     [
         "export",
-        "{doc, view | layout, format: \"svg\"|\"png\"|\"pdf\"|\"dxf\", sheet?: bool, review?: bool, px?: number, style?}",
+        "{doc, view | layout, format: \"svg\"|\"png\"|\"pdf\"|\"dxf\", sheet?: bool, review?: bool, target?: \"standard\"|\"archicad\", no_titleblock?: bool, font_metrics?: \"default\"|\"archicad-consolas\", px?: number, style?}",
         "the file bytes (svg/dxf text, png/pdf binary); review marks acknowledged components and stamps N ACKNOWLEDGED WARNINGS",
+    ],
+    [
+        "export_meta",
+        "{doc, view | layout, target?: \"standard\"|\"archicad\", no_titleblock?: bool, font_metrics?: \"default\"|\"archicad-consolas\", style?}",
+        "companion .meta.json sidecar (tight model/total bboxes, scale_denom, paper_size_mm, unverified_citations, structured note/dim anchors)",
     ],
 ];
 
@@ -193,6 +210,7 @@ pub fn dispatch(name: &[u8], input: &[u8]) -> Output {
         b"drawing" => drawing_fn(&inp),
         b"mesh" => mesh_fn(&inp),
         b"export" => export_fn(&inp),
+        b"export_meta" => export_meta_fn(&inp),
         _ => fail(
             "E_FN",
             &format!(
@@ -314,15 +332,81 @@ fn drawing_fn(inp: &Value) -> Output {
     }
 }
 
-fn export_fn(inp: &Value) -> Output {
+fn parse_dxf_target(inp: &Value) -> Result<dxf::DxfTarget, Output> {
+    match inp.get("target").and_then(Value::str) {
+        None | Some("standard") => Ok(dxf::DxfTarget::Standard),
+        Some("archicad") => Ok(dxf::DxfTarget::Archicad),
+        Some(other) => {
+            Err(fail("E_INPUT", &format!("export \"target\" must be \"standard\" or \"archicad\" (got \"{other}\")")))
+        }
+    }
+}
+
+fn apply_font_metrics(inp: &Value, st: Style, target_archicad: bool) -> Result<Style, Output> {
+    match inp.get("font_metrics").and_then(Value::str) {
+        None | Some("default") => {
+            if target_archicad && st.mono_width_ratio.is_none() {
+                Ok(st.with_archicad_consolas())
+            } else {
+                Ok(st)
+            }
+        }
+        Some("archicad-consolas" | "consolas-5.5pt") => Ok(st.with_archicad_consolas()),
+        Some(other) => Err(fail(
+            "E_INPUT",
+            &format!("\"font_metrics\" must be \"default\" or \"archicad-consolas\" (got \"{other}\")"),
+        )),
+    }
+}
+
+fn export_meta_fn(inp: &Value) -> Output {
     let (d, st) = doc_and_style!(inp);
-    let format = inp.get("format").and_then(Value::str).unwrap_or("svg");
-    let want_sheet = matches!(inp.get("sheet"), Some(Value::Bool(true)));
-    let dr = match build_view(inp, d, &st) {
+    let target = match parse_dxf_target(inp) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    let st = match apply_font_metrics(inp, st, target == dxf::DxfTarget::Archicad) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let no_titleblock = matches!(inp.get("no_titleblock"), Some(Value::Bool(true)));
+    let mut dr = match build_view(inp, d, &st) {
         Ok(dr) => dr,
         Err(e) => return e,
     };
-    let font = font::embedded();
+    let font = font::for_style(&st);
+    if no_titleblock {
+        dr.strip_titleblock(&font);
+    }
+    done(dxf::meta_json(&dr, &font))
+}
+
+fn export_fn(inp: &Value) -> Output {
+    let (d, st) = doc_and_style!(inp);
+    let target = match parse_dxf_target(inp) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    let st = match apply_font_metrics(inp, st, target == dxf::DxfTarget::Archicad) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let format = inp.get("format").and_then(Value::str).unwrap_or(if target == dxf::DxfTarget::Archicad {
+        "dxf"
+    } else {
+        "svg"
+    });
+    let no_titleblock = matches!(inp.get("no_titleblock"), Some(Value::Bool(true)));
+    let want_sheet = !no_titleblock && matches!(inp.get("sheet"), Some(Value::Bool(true)));
+    let mut dr = match build_view(inp, d, &st) {
+        Ok(dr) => dr,
+        Err(e) => return e,
+    };
+    let font = font::for_style(&st);
+    let font = &font;
+    if no_titleblock {
+        dr.strip_titleblock(font);
+    }
     let review = matches!(inp.get("review"), Some(Value::Bool(true)));
     let maybe_sheet = |dr, want: bool| match (want, review) {
         (true, true) => review::overlay_sheet(sheet::with_sheet(dr, font), font),
@@ -332,8 +416,8 @@ fn export_fn(inp: &Value) -> Output {
     };
     match format {
         "svg" => done(svg::render(&maybe_sheet(dr, want_sheet), font, &svg::Options::default())),
-        "pdf" => done(pdf::render(&maybe_sheet(dr, true), font)),
-        "dxf" => done(dxf::render(&maybe_sheet(dr, want_sheet))),
+        "pdf" => done(pdf::render(&maybe_sheet(dr, !no_titleblock), font)),
+        "dxf" => done(dxf::render_with(&maybe_sheet(dr, want_sheet), font, target)),
         "png" => {
             let mut opt = raster::Options::default();
             if let Some(pv) = inp.get("px") {
@@ -363,6 +447,10 @@ fn export_fn(inp: &Value) -> Output {
 
 fn check_fn(inp: &Value) -> Output {
     let (d, st) = doc_and_style!(inp);
+    let st = match apply_font_metrics(inp, st, false) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
     let diags = Diags::new();
     let strict = matches!(inp.get("strict"), Some(Value::Bool(true)));
     let l = load::load_after_edit(d, &st, &diags, true, None, strict);

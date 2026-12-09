@@ -204,6 +204,10 @@ struct Opts {
     sheet: bool,
     review: bool,
     strict: bool,
+    target: Option<String>,
+    no_titleblock: bool,
+    font_metrics: Option<String>,
+    meta: Option<String>,
     markdown: bool,
     full: bool,
     write: bool,
@@ -234,6 +238,10 @@ fn parse_opts(args: &[String]) -> Result<Opts, ()> {
             "--sheet" => o.sheet = true,
             "--review" => o.review = true,
             "--strict" => o.strict = true,
+            "--target" => o.target = Some(value(a)?),
+            "--no-titleblock" => o.no_titleblock = true,
+            "--font-metrics" => o.font_metrics = Some(value(a)?),
+            "--meta" => o.meta = Some(value(a)?),
             "--markdown" => o.markdown = true,
             "--full" => o.full = true,
             "-w" => o.write = true,
@@ -665,11 +673,21 @@ struct DocCall {
 
 fn prepare_doc_call(cmd: &str, o: &Opts, call: &mut DocCall) -> Res<Option<u8>> {
     call.ops_text = "[]".to_string();
-    for (on, flag, only) in [(o.strict, "--strict", "check"), (o.review, "--review", "export")] {
+    for (on, flag, only) in [
+        (o.strict, "--strict", "check"),
+        (o.review, "--review", "export"),
+        (o.target.is_some(), "--target", "export"),
+        (o.no_titleblock, "--no-titleblock", "export"),
+        (o.meta.is_some(), "--meta", "export"),
+    ] {
         if on && cmd != only {
             stderr(&format!("kerf {cmd}: {flag} only applies to `kerf {only}`\n"));
             return Ok(Some(2));
         }
+    }
+    if o.font_metrics.is_some() && !matches!(cmd, "export" | "check") {
+        stderr(&format!("kerf {cmd}: --font-metrics only applies to `kerf export` and `kerf check`\n"));
+        return Ok(Some(2));
     }
     if o.layout.is_some() && !matches!(cmd, "drawing" | "export") {
         stderr(&format!("kerf {cmd}: --layout only applies to `kerf drawing` and `kerf export`\n"));
@@ -698,8 +716,18 @@ fn prepare_doc_call(cmd: &str, o: &Opts, call: &mut DocCall) -> Res<Option<u8>> 
         }
         "export" => {
             let Some(t) = target() else { return Ok(Some(2)) };
-            let f = o.format.as_deref().unwrap_or("svg");
+            let default_fmt = if o.target.as_deref() == Some("archicad") { "dxf" } else { "svg" };
+            let f = o.format.as_deref().unwrap_or(default_fmt);
             call.extra = format!("{t},\"format\":{},\"sheet\":{},\"review\":{}", json_string(f), o.sheet, o.review);
+            if let Some(tg) = &o.target {
+                call.extra.push_str(&format!(",\"target\":{}", json_string(tg)));
+            }
+            if o.no_titleblock {
+                call.extra.push_str(",\"no_titleblock\":true");
+            }
+            if let Some(fm) = &o.font_metrics {
+                call.extra.push_str(&format!(",\"font_metrics\":{}", json_string(fm)));
+            }
             if let Some(px) = &o.px {
                 let Some(pxn) = units::parse_finite(px) else {
                     stderr(&format!("kerf export: --px must be a number (got \"{px}\")\n"));
@@ -879,6 +907,10 @@ fn cmd_doc(actor: &str, cmd: &str, o: &Opts) -> Res<u8> {
         if o.strict {
             call.extra.push_str(if call.extra.is_empty() { "\"strict\":true" } else { ",\"strict\":true" });
         }
+        if let Some(fm) = &o.font_metrics {
+            let prefix = if call.extra.is_empty() { "" } else { "," };
+            call.extra.push_str(&format!("{prefix}\"font_metrics\":{}", json_string(fm)));
+        }
     }
     let style = style_path(o, doc_path);
     let input = build_input(&doc, style.as_ref().map(|s| s.0.as_str()), &call.extra)?;
@@ -898,8 +930,29 @@ fn cmd_doc(actor: &str, cmd: &str, o: &Opts) -> Res<u8> {
         }
         _ => {
             write_out(o.out.as_deref(), &r.bytes)?;
+            if cmd == "export" {
+                let sidecar = o.meta.clone().or_else(|| {
+                    if o.target.as_deref() == Some("archicad") { o.out.as_deref().map(meta_sidecar_path) } else { None }
+                });
+                if let Some(mp) = sidecar {
+                    let mr = api::call(b"export_meta", &input);
+                    if !mr.ok {
+                        print_api_error(&mr.bytes);
+                        return Ok(1);
+                    }
+                    write_out(Some(&mp), &mr.bytes)?;
+                }
+            }
             Ok(0)
         }
+    }
+}
+
+fn meta_sidecar_path(out_path: &str) -> String {
+    if let Some(stem) = out_path.strip_suffix(".dxf").or_else(|| out_path.strip_suffix(".DXF")) {
+        format!("{stem}.meta.json")
+    } else {
+        format!("{out_path}.meta.json")
     }
 }
 

@@ -9,7 +9,7 @@ pub mod text;
 pub mod title;
 pub mod weld;
 
-use crate::drawing::{Item, KeyedEntry};
+use crate::drawing::{DimMeta, Item, KeyedEntry, NoteMeta, VAlign};
 use crate::font::Font;
 use crate::geom::{Box, V2};
 use crate::iso::Iso;
@@ -47,6 +47,9 @@ pub struct Env<'a, 's> {
     pub diags: &'a Diags,
     pub landing: Landing<'a, 's>,
     pub unverified: bool,
+    pub unverified_count: u32,
+    pub notes_meta: Vec<NoteMeta>,
+    pub dims_meta: Vec<DimMeta>,
     pub unknown_glyph: bool,
     pub notes_box: Box,
     pub dims_box: Box,
@@ -87,6 +90,9 @@ impl<'a, 's> Env<'a, 's> {
             diags,
             landing,
             unverified: false,
+            unverified_count: 0,
+            notes_meta: Vec::new(),
+            dims_meta: Vec::new(),
             unknown_glyph: false,
             notes_box: Box::default(),
             dims_box: Box::default(),
@@ -765,6 +771,22 @@ pub fn annotate<'a>(env: &mut Env<'a, '_>, base_items: &mut [Item]) -> Vec<Item>
             MetaKind::Dim => {
                 env.dims_box.add_box(bx);
                 env.ann_boxes.push(AnnBox { id: m.id.to_string(), kind: AnnKind::Dim, bbox: bx, offset: m.off });
+                for it in its {
+                    if let Item::Text(t) = it {
+                        let anchor_type = match t.valign {
+                            VAlign::Baseline => "MiddleBottom",
+                            VAlign::Middle => "MiddleMiddle",
+                        };
+                        env.dims_meta.push(DimMeta {
+                            id: m.id.to_string(),
+                            text: t.s.clone(),
+                            anchor_xy_in: [t.x, t.y],
+                            rotation_deg: t.rot,
+                            anchor_type: anchor_type.to_string(),
+                            needs_white_halo: true,
+                        });
+                    }
+                }
             }
             MetaKind::Label => {
                 env.labels_box.add_box(bx);

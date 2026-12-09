@@ -735,7 +735,7 @@ fn untreated(s: &Drawn<'_, '_>, diags: &Diags) {
                 Some(&p.comp.id),
                 None,
                 format!(
-                    "untreated wood '{}' touches {} '{}' (IRC R317.1 requires preservative-treated wood or a barrier where wood contacts concrete or masonry)",
+                    "untreated wood '{}' touches {} '{}' (2024 IRC R304.1 / 2021 IRC R317.1 requires preservative-treated wood or a barrier where wood contacts concrete or masonry)",
                     p.comp.id, q.prism.material, q.comp.id
                 ),
                 "set \"treated\": true on the wood member (or add a sill seal/barrier and note it)".to_string(),

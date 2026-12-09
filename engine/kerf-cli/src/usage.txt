@@ -18,9 +18,12 @@ usage:
       local workspace server: web UI + /api over the folder of *.kerf.json (see spec/SERVE.md). A random access token is the
       default even on loopback (printed in the first banner line as ?token=); also KERF_TOKEN; --no-token opts out.
       Agents from <dir>/.kerf/agents.json run only with --trust-agents (or an interactive yes).
-  kerf check <doc> [--strict]      summary + diagnostics (exit 1 on errors); --strict lists acknowledged warnings as
+  kerf check <doc> [--strict] [--font-metrics default|archicad-consolas]   summary + diagnostics (exit 1 on errors); --strict lists acknowledged warnings as
                                    warnings and exits 1 on any warning
-  kerf export <doc> --view A|--layout S1 --format png|svg|dxf|pdf [--px 1600] [--sheet] [--review] -o <file>
+  kerf export <doc> --view A|--layout S1 --format png|svg|dxf|pdf [--px 1600] [--sheet] [--review]
+              [--target standard|archicad] [--no-titleblock] [--font-metrics default|archicad-consolas] [--meta <file>] -o <file>
+      --target archicad emits MTEXT, 16-gon solid hatches (no bulges), Consolas 5.5pt metrics, and auto-writes <out>.meta.json
+      --no-titleblock omits the S-ANNO-TTLB layer (detail bubble, title, scale, and footnote) for BIM/CAD hosts
       --layout exports a sheet layout (doc "layouts": several views, one shared DETAIL NOTES list)
       --review marks components with acknowledged warnings and stamps "N ACKNOWLEDGED WARNINGS" (for review only)
   kerf catalog [--markdown]

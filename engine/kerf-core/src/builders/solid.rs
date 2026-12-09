@@ -11,6 +11,7 @@ params! {
     pub struct Params {
         profile: OptRaw => { def: "required", desc: "{rect:[w,h]} | {circle:d} | {points:[...]}" },
         material: Str => { desc: "any style material (aluminum, steel, ...)" },
+        grain: Bool = false => { desc: "draw lengthwise wood grain when cut in section/elevation (for wood materials)" },
     }
 }
 
@@ -69,7 +70,8 @@ pub fn build(ctx: &mut Ctx) -> Option<Built> {
         return None;
     }
     let box_ = geom::loop_box(&lp);
-    let prism = Prism { material: sp.material.clone(), loops: model::one_loop(lp), ..Prism::default() };
+    let prism =
+        Prism { material: sp.material.clone(), loops: model::one_loop(lp), along_grain: sp.grain, ..Prism::default() };
     Some(Built {
         prisms: one_prism(prism),
         anchors,

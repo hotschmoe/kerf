@@ -12,6 +12,8 @@ param_enum! { pub enum Grout { Solid = "solid", Reinforced = "reinforced", None 
 param_enum! { pub enum Run { Z = "z", X = "x" } }
 param_enum! { pub enum Form { Wall = "wall", Pier = "pier" } }
 param_enum! { pub enum Bond { Running = "running", Stack = "stack" } }
+param_enum! { pub enum Face { Smooth = "smooth", SplitFace = "split_face" } }
+param_enum! { pub enum Exterior { Left = "left", Right = "right", Both = "both" } }
 
 params! {
     pub struct Params {
@@ -24,6 +26,8 @@ params! {
         grout: Enum(Grout) = Grout::Reinforced => { desc: "solid | reinforced (bond beams + the cut cell) | none" },
         grout_courses: OptRaw => { def: "null", desc: "courses grouted solid when the rest are not (partial grouting), as bond_beams, e.g. [[1, 3]] below grade with grout \"none\"" },
         face_shell: LenPos = 1.25 => { desc: "face shell thickness drawn in section" },
+        face: Enum(Face) = Face::Smooth => { desc: "smooth (standard straight face shell) | split_face (jagged split-face exterior shell profile with raked mortar joints)" },
+        exterior: Enum(Exterior) = Exterior::Left => { desc: "with face split_face: which side(s) are split-face (left, right, or both)" },
         top_joint: Bool = false => { desc: "mortar joint above the top course" },
         run: Enum(Run) = Run::Z => { desc: "z: the wall runs toward the viewer (drawn in section); x: the wall runs along x with its face toward the viewer (face-on elevation: courses, head joints, control joints; needs length; thickness along z centred on z)" },
         length: OptLenPos => { def: "run x: required", desc: "run x: wall length along x" },
@@ -128,6 +132,8 @@ struct Wall {
     grouted: Vec<bool>,
     info: String,
     spans: Vec<BeamSpan>,
+    split_left: bool,
+    split_right: bool,
 }
 
 pub fn build(ctx: &mut Ctx) -> Option<Built> {
@@ -279,7 +285,12 @@ pub fn build(ctx: &mut Ctx) -> Option<Built> {
     if !spans.is_empty() {
         info.push_str(&format!(", {} partial bond beam spans", spans.len()));
     }
-    let wall = Wall { w, fs: cp.face_shell, n, total_h, bb, grouted, info, spans };
+    let split_left = cp.face == Face::SplitFace && matches!(cp.exterior, Exterior::Left | Exterior::Both);
+    let split_right = cp.face == Face::SplitFace && matches!(cp.exterior, Exterior::Right | Exterior::Both);
+    if cp.face == Face::SplitFace {
+        info.push_str(&format!(", split-face ({})", cp.exterior.tag()));
+    }
+    let wall = Wall { w, fs: cp.face_shell, n, total_h, bb, grouted, info, spans, split_left, split_right };
     let mut built = match cp.run {
         Run::Z => run_z(&wall, cp.top_joint),
         Run::X => run_x(ctx, &cp, &wall)?,
@@ -462,8 +473,59 @@ fn grout_zone(wall: &Wall, x0: f64, x1: f64) -> Option<Zone> {
     Some(Zone { name: "grout".into(), loops, box_: bx })
 }
 
+fn split_shell_left(fs: f64, y0: f64, y1: f64, course: usize) -> Vec<geom::Pt> {
+    const PATTERNS: [[f64; 7]; 4] = [
+        [0.02, 0.22, 0.05, 0.26, 0.00, 0.19, 0.04],
+        [0.16, 0.00, 0.24, 0.06, 0.21, 0.02, 0.18],
+        [0.04, 0.25, 0.08, 0.00, 0.23, 0.07, 0.15],
+        [0.20, 0.03, 0.17, 0.26, 0.02, 0.22, 0.00],
+    ];
+    let scale = (fs * 0.28).min(0.28) / 0.28;
+    let rake = 0.20 * scale;
+    let pat = &PATTERNS[(course.saturating_sub(1)) % PATTERNS.len()];
+    let h = y1 - y0;
+    let mut pts = Vec::with_capacity(pat.len() + 4);
+    pts.push(geom::Pt::new(rake, y0));
+    pts.push(geom::Pt::new(fs, y0));
+    pts.push(geom::Pt::new(fs, y1));
+    pts.push(geom::Pt::new(rake, y1));
+    let steps = (pat.len() + 1) as f64;
+    for (i, &d) in pat.iter().rev().enumerate() {
+        let y = y1 - ((i + 1) as f64) * h / steps;
+        pts.push(geom::Pt::new(d * scale, y));
+    }
+    pts
+}
+
+fn split_shell_right(w: f64, fs: f64, y0: f64, y1: f64, course: usize) -> Vec<geom::Pt> {
+    const PATTERNS: [[f64; 7]; 4] = [
+        [0.02, 0.22, 0.05, 0.26, 0.00, 0.19, 0.04],
+        [0.16, 0.00, 0.24, 0.06, 0.21, 0.02, 0.18],
+        [0.04, 0.25, 0.08, 0.00, 0.23, 0.07, 0.15],
+        [0.20, 0.03, 0.17, 0.26, 0.02, 0.22, 0.00],
+    ];
+    let scale = (fs * 0.28).min(0.28) / 0.28;
+    let rake = 0.20 * scale;
+    let pat = &PATTERNS[(course.saturating_sub(1)) % PATTERNS.len()];
+    let h = y1 - y0;
+    let mut pts = Vec::with_capacity(pat.len() + 4);
+    pts.push(geom::Pt::new(w - fs, y0));
+    pts.push(geom::Pt::new(w - rake, y0));
+    let steps = (pat.len() + 1) as f64;
+    for (i, &d) in pat.iter().enumerate() {
+        let y = y0 + ((i + 1) as f64) * h / steps;
+        pts.push(geom::Pt::new(w - d * scale, y));
+    }
+    pts.push(geom::Pt::new(w - rake, y1));
+    pts.push(geom::Pt::new(w - fs, y1));
+    pts
+}
+
 fn run_z(wall: &Wall, top_joint: bool) -> Built {
     let (w, fs, n, total_h) = (wall.w, wall.fs, wall.n, wall.total_h);
+    let rake = 0.20 * ((fs * 0.28).min(0.28) / 0.28);
+    let jx0 = if wall.split_left { rake } else { 0.0 };
+    let jx1 = if wall.split_right { w - rake } else { w };
     let mut prisms: Vec<Prism> = Vec::new();
     let mut zones = Vec::new();
     for k in 1..=n {
@@ -477,8 +539,12 @@ fn run_z(wall: &Wall, top_joint: bool) -> Built {
             course: k as u32,
             ..Prism::default()
         };
-        prisms.push(unit(model::rect_loop(0.0, y0, fs, y1), &part, "cmu"));
-        prisms.push(unit(model::rect_loop(w - fs, y0, w, y1), &part, "cmu"));
+        let left_loop =
+            if wall.split_left { split_shell_left(fs, y0, y1, k) } else { model::rect_loop(0.0, y0, fs, y1) };
+        let right_loop =
+            if wall.split_right { split_shell_right(w, fs, y0, y1, k) } else { model::rect_loop(w - fs, y0, w, y1) };
+        prisms.push(unit(left_loop, &part, "cmu"));
+        prisms.push(unit(right_loop, &part, "cmu"));
         let cell = model::rect_loop(fs, y0, w - fs, y1);
         if wall.grouted[k - 1] {
             prisms.push(unit(cell, "grout", "grout"));
@@ -496,7 +562,7 @@ fn run_z(wall: &Wall, top_joint: bool) -> Built {
             prisms.push(Prism {
                 part: format!("joint_{k}"),
                 material: "mortar".into(),
-                loops: model::one_loop(model::rect_loop(0.0, y1, w, y1 + JOINT)),
+                loops: model::one_loop(model::rect_loop(jx0, y1, jx1, y1 + JOINT)),
                 ..Prism::default()
             });
         }

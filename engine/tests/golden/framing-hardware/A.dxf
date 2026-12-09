@@ -33,7 +33,7 @@ $EXTMIN
 9
 $EXTMAX
 10
-24
+38.392857
 20
 13.5
 30
@@ -85,7 +85,7 @@ AcDbViewportTableRecord
 21
 1
 12
-1.5
+8.696429
 22
 0.085
 13
@@ -115,7 +115,7 @@ AcDbViewportTableRecord
 40
 29.513
 41
-1.677227
+2.213673
 42
 50
 43

@@ -180,7 +180,11 @@ pub fn build(ctx: &mut Ctx) -> Option<Built> {
     }
     let bx = box_of_prisms(&prisms);
     Some(Built {
-        anchors: vec![NamedAnchor { name: "top_of_concrete".to_string(), p: V2::init(0.0, 0.0) }],
+        anchors: vec![
+            NamedAnchor { name: "top_of_concrete".to_string(), p: V2::init(0.0, 0.0) },
+            NamedAnchor { name: "tip".to_string(), p: V2::init(0.0, -embed) },
+            NamedAnchor { name: "embed_end".to_string(), p: V2::init(0.0, -embed) },
+        ],
         box_: bx,
         nat_z: Some(d),
         info: format!(

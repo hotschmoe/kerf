@@ -43,7 +43,7 @@ pub static DOC: Object = Object {
         Field {
             name: "meta",
             ty: "object",
-            desc: "free-form, known keys: requested[] (the designer's asks; see below), references[] (the reference images the detail is redrawn from; see below), author, discipline, classification {uniformat, masterformat[]}, jurisdiction {code, edition} (default citation basis, e.g. {\"code\":\"IRC\",\"edition\":2021}), tags[], sheet, date, forked_from",
+            desc: "free-form, known keys: requested[] (the designer's asks; see below), references[] (the reference images the detail is redrawn from; see below), author, discipline, classification {uniformat, masterformat[]}, jurisdiction {code, edition} (default citation basis, e.g. {\"code\":\"IRC\",\"edition\":2024} or {\"code\":\"IBC\",\"edition\":2024}; falls back to style citations.jurisdiction), tags[], sheet, date, forked_from",
             ..Field::NONE
         },
         Field {
@@ -310,7 +310,7 @@ pub static NOTE: Object = Object {
         },
         ACK_FIELD,
     ],
-    example: "{\"id\":\"n_sill\",\"type\":\"note\",\"text\":\"2X6 P.T. SILL PLATE\",\"target\":\"sill\",\"cite\":[{\"code\":\"IRC\",\"edition\":2021,\"section\":\"R317.1\",\"title\":\"Location required\",\"status\":\"suggested\"}]}",
+    example: "{\"id\":\"n_sill\",\"type\":\"note\",\"text\":\"2X6 P.T. SILL PLATE\",\"target\":\"sill\",\"cite\":[{\"code\":\"IRC\",\"edition\":2024,\"section\":\"R304.1\",\"title\":\"Location required\",\"status\":\"suggested\"}]}",
     ..Object::NONE
 };
 
@@ -578,7 +578,7 @@ pub static CITE: Object = Object {
     summary: "One code citation; goes in a note's `cite` array.",
     fields: &[
         Field { name: "code", ty: "string", required: true, desc: "IRC, IBC, ACI 318, TMS 402, ...", ..Field::NONE },
-        Field { name: "edition", ty: "number", def: "meta.jurisdiction.edition", desc: "e.g. 2021", ..Field::NONE },
+        Field { name: "edition", ty: "number", def: "meta.jurisdiction.edition", desc: "e.g. 2024", ..Field::NONE },
         Field {
             name: "section",
             ty: "string",
@@ -595,7 +595,7 @@ pub static CITE: Object = Object {
             ..Field::NONE
         },
     ],
-    example: "{\"code\":\"IRC\",\"edition\":2021,\"section\":\"R403.1.6\",\"title\":\"Foundation anchorage\",\"status\":\"suggested\"}",
+    example: "{\"code\":\"IRC\",\"edition\":2024,\"section\":\"R403.1.6\",\"title\":\"Foundation anchorage\",\"status\":\"suggested\"}",
     ..Object::NONE
 };
 

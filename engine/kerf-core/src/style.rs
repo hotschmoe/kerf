@@ -311,6 +311,10 @@ pub struct Style {
     /// `text.keep_case`: tokens printed as written under the upper-case transform, on top of the house list (SPEC 25.3).
     pub keep_case: Vec<String>,
     pub line_spacing: f64,
+    /// Horizontal width factor for text layout and DXF STYLE group 41 (default 1.0).
+    pub text_width_factor: f64,
+    /// Optional fixed per-character advance width / cap height (e.g. 0.82 for Archicad Consolas).
+    pub mono_width_ratio: Option<f64>,
     pub dxf_style: String,
     pub dxf_font: String,
     /// `text.plan_title` / `text.elevation_title`: the title of a plan / elevation view, `{title}` standing for the view's
@@ -345,6 +349,9 @@ pub struct Style {
     pub cite_flag_unverified: bool,
     pub cite_flag: String,
     pub cite_footnote: String,
+    /// Optional workspace/style default code basis when a document omits `meta.jurisdiction`.
+    pub default_code: String,
+    pub default_edition: Option<i64>,
 
     pub sheet_w_in: f64,
     pub sheet_h_in: f64,
@@ -376,6 +383,8 @@ impl Default for Style {
             text_case_upper: true,
             keep_case: Vec::new(),
             line_spacing: 1.6,
+            text_width_factor: 1.0,
+            mono_width_ratio: None,
             dxf_style: "KERF".to_string(),
             dxf_font: "romans.shx".to_string(),
             plan_title: "PLAN - {title}".to_string(),
@@ -401,6 +410,8 @@ impl Default for Style {
             cite_flag_unverified: true,
             cite_flag: "*".to_string(),
             cite_footnote: "* CODE REFERENCE NOT VERIFIED BY DESIGNER".to_string(),
+            default_code: String::new(),
+            default_edition: None,
             sheet_w_in: 11.0,
             sheet_h_in: 8.5,
             margin_in: 0.375,
@@ -415,6 +426,20 @@ impl Default for Style {
             color_edge: "#1A1A1A".to_string(),
             color_background: "#F2EFE6".to_string(),
         }
+    }
+}
+
+impl Style {
+    /// Calibrate text metrics to Archicad 26 5.5 pt Consolas (1.9403 mm cap height,
+    /// 0.82 ALL-CAPS advance ratio, 1.60 line spacing, >= 1.0 cap-height note gap).
+    pub fn with_archicad_consolas(&self) -> Style {
+        let mut s = self.clone();
+        s.text_height_in = 1.9403 / 25.4;
+        s.mono_width_ratio = Some(0.82);
+        s.line_spacing = 1.60;
+        s.note_gap_in = s.note_gap_in.max(s.text_height_in);
+        s.dxf_font = "Consolas".to_string();
+        s
     }
 }
 
@@ -624,11 +649,12 @@ struct RangeRow {
     hi: f64,
 }
 
-const RANGE_ROWS: [RangeRow; 20] = [
+const RANGE_ROWS: [RangeRow; 21] = [
     RangeRow { sec: "text", key: "height_in", def: |s| s.text_height_in, lo: 1.0 / 64.0, hi: 2.0 },
     RangeRow { sec: "text", key: "title_height_in", def: |s| s.title_height_in, lo: 1.0 / 64.0, hi: 4.0 },
     RangeRow { sec: "text", key: "label_height_in", def: |s| s.label_height_in, lo: 1.0 / 64.0, hi: 2.0 },
     RangeRow { sec: "text", key: "line_spacing", def: |s| s.line_spacing, lo: 0.5, hi: 4.0 },
+    RangeRow { sec: "text", key: "width_factor", def: |s| s.text_width_factor, lo: 0.5, hi: 2.5 },
     RangeRow { sec: "notes", key: "wrap_chars", def: |s| s.wrap_chars, lo: 4.0, hi: 200.0 },
     RangeRow { sec: "notes", key: "gutter_in", def: |s| s.gutter_in, lo: 0.0, hi: 10.0 },
     RangeRow { sec: "notes", key: "shoulder_in", def: |s| s.shoulder_in, lo: 0.0, hi: 10.0 },
@@ -678,6 +704,7 @@ fn validate(root: &Value) -> Option<String> {
         validate_abbreviations(&mut c, sec.get("abbreviations"));
     }
     if let Some(sec) = c.section(root, "text") {
+        c.range("text.mono_width_ratio", sec.get("mono_width_ratio"), 0.3, 2.0, 0.82);
         validate_keep_case(&mut c, sec.get("keep_case"));
         for (key, def) in [("plan_title", "PLAN - {title}"), ("elevation_title", "{title}")] {
             match sec.get(key) {
@@ -688,6 +715,27 @@ fn validate(root: &Value) -> Option<String> {
                     Check::got_text(v)
                 )),
             }
+        }
+    }
+    if let Some(sec) = c.section(root, "citations")
+        && let Some(jv) = sec.get("jurisdiction").filter(|v| !v.is_null())
+    {
+        match jv {
+            Value::Object(_) => {
+                if let Some(cv) = jv.get("code").filter(|v| !v.is_null())
+                    && cv.str().is_none_or(|s| s.trim().is_empty() || s.len() > 40)
+                {
+                    c.bad(format!(
+                        "style key 'citations.jurisdiction.code' must be a short code name like \"IRC\" or \"IBC\" (got {})",
+                        Check::got_text(cv)
+                    ));
+                }
+                c.range("citations.jurisdiction.edition", jv.get("edition"), 1900.0, 2100.0, 2024.0);
+            }
+            _ => c.bad(format!(
+                "style key 'citations.jurisdiction' must be an object like {{\"code\": \"IRC\", \"edition\": 2024}} (got {})",
+                Check::got_text(jv)
+            )),
         }
     }
     validate_pens(&mut c, root);
@@ -1116,6 +1164,8 @@ pub fn from_value(root: &Value) -> Result<Style, StyleError> {
         s.label_height_in = num_or(t.get("label_height_in"), s.label_height_in);
         s.text_case_upper = t.get("case").and_then(Value::str).unwrap_or("upper") != "as_is";
         s.line_spacing = num_or(t.get("line_spacing"), s.line_spacing);
+        s.text_width_factor = num_or(t.get("width_factor"), s.text_width_factor);
+        s.mono_width_ratio = t.get("mono_width_ratio").and_then(Value::num);
         s.keep_case = t
             .get("keep_case")
             .and_then(Value::arr)
@@ -1165,6 +1215,10 @@ pub fn from_value(root: &Value) -> Result<Style, StyleError> {
         s.cite_flag_unverified = t.get("unverified").and_then(Value::str).unwrap_or("flag") == "flag";
         s.cite_flag = str_or(t.get("flag"), &s.cite_flag);
         s.cite_footnote = str_or(t.get("footnote"), &s.cite_footnote);
+        if let Some(j @ Value::Object(_)) = t.get("jurisdiction") {
+            s.default_code = str_or(j.get("code"), &s.default_code);
+            s.default_edition = j.get("edition").and_then(Value::num).and_then(num::to_int::<i64>);
+        }
     }
     if let Some(t) = root.get("sheet") {
         if let Some([w, h, ..]) = t.get("size_in").and_then(Value::arr) {

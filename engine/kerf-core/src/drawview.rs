@@ -1,6 +1,6 @@
 use crate::annot::{self, AnnBox, AnnKind, Env, Landing, SheetInfo};
 use crate::compile;
-use crate::drawing::{Drawing, Item, KeyedEntry, LayerDef};
+use crate::drawing::{DimMeta, Drawing, Item, KeyedEntry, LayerDef, NoteMeta};
 use crate::font::{self, Font};
 use crate::geom::{self, Box};
 use crate::iso::{self, Iso};
@@ -35,16 +35,23 @@ pub fn meta_string<'a>(doc: &'a Value, key: &str) -> &'a str {
     doc.get("meta").and_then(|m| m.get(key)).and_then(Value::str).unwrap_or("")
 }
 
-pub fn code_basis(doc: &Value) -> String {
-    let Some(j) = doc.get("meta").and_then(|m| m.get("jurisdiction")) else { return String::new() };
-    let code = j.get("code").and_then(Value::str).unwrap_or("");
-    if code.is_empty() {
-        return String::new();
+pub fn code_basis(doc: &Value, st: &Style) -> String {
+    if let Some(j) = doc.get("meta").and_then(|m| m.get("jurisdiction")) {
+        let code = j.get("code").and_then(Value::str).unwrap_or("");
+        if !code.is_empty() {
+            if let Some(ed) = j.get("edition").and_then(Value::num).and_then(num::to_int::<i64>) {
+                return format!("{code} {ed}");
+            }
+            return code.to_string();
+        }
     }
-    if let Some(ed) = j.get("edition").and_then(Value::num).and_then(num::to_int::<i64>) {
-        return format!("{code} {ed}");
+    if !st.default_code.is_empty() {
+        return match st.default_edition {
+            Some(ed) => format!("{} {ed}", st.default_code),
+            None => st.default_code.clone(),
+        };
     }
-    code.to_string()
+    String::new()
 }
 
 fn fixed(x: f64, dp: usize) -> String {
@@ -450,6 +457,9 @@ struct SecPass {
     detail: Box,
     fit: FitInfo,
     unverified: bool,
+    unverified_count: u32,
+    notes_meta: Vec<NoteMeta>,
+    dims_meta: Vec<DimMeta>,
     keyed: Vec<KeyedEntry>,
     /// The layout moved a note to the other column to keep its leader out of a cut member (SPEC 30.3).
     sided: bool,
@@ -800,7 +810,10 @@ fn section_pass(inp: SectionInputs, spec: &ViewSpec) -> SecPass {
     let mut bounds = annot::items_box(font, &all);
     bounds.add_box(spec.crop);
     let keyed = core::mem::take(&mut env.keyed_out);
-    SecPass { items: all, bounds, detail, fit, unverified, keyed, sided }
+    let unverified_count = env.unverified_count;
+    let notes_meta = core::mem::take(&mut env.notes_meta);
+    let dims_meta = core::mem::take(&mut env.dims_meta);
+    SecPass { items: all, bounds, detail, fit, unverified, unverified_count, notes_meta, dims_meta, keyed, sided }
 }
 
 fn schedule_pass(inp: SectionInputs, spec: &ViewSpec) -> SecPass {
@@ -839,7 +852,21 @@ fn schedule_pass(inp: SectionInputs, spec: &ViewSpec) -> SecPass {
     let mut bounds = annot::items_box(font, &all);
     bounds.add_box(detail);
     let keyed = core::mem::take(&mut env.keyed_out);
-    SecPass { items: all, bounds, detail, fit, unverified, keyed, sided: false }
+    let unverified_count = env.unverified_count;
+    let notes_meta = core::mem::take(&mut env.notes_meta);
+    let dims_meta = core::mem::take(&mut env.dims_meta);
+    SecPass {
+        items: all,
+        bounds,
+        detail,
+        fit,
+        unverified,
+        unverified_count,
+        notes_meta,
+        dims_meta,
+        keyed,
+        sided: false,
+    }
 }
 
 pub fn auto_crop(prisms: &[Prism], cut_z: f64) -> Box {
@@ -1210,11 +1237,15 @@ pub fn build_with<'a>(
     let scene = fv.scene.as_ref().unwrap_or(scene);
     let prisms = &fv.prisms;
     let work = Work::new(DEFAULT_WORK_LIMIT);
-    let font = font::embedded();
+    let font = font::for_style(st);
+    let font = &font;
     let items: Vec<Item>;
     let mut scale: f64;
     let bounds: Box;
     let unverified: bool;
+    let unverified_count: u32;
+    let notes_meta: Vec<NoteMeta>;
+    let dims_meta: Vec<DimMeta>;
     let crop_out: Box;
     let detail: Box;
     let fit: FitInfo;
@@ -1243,6 +1274,9 @@ pub fn build_with<'a>(
         scale_text = units::scale_label(0.0);
         crop_out = pass.detail;
         unverified = pass.unverified;
+        unverified_count = pass.unverified_count;
+        notes_meta = pass.notes_meta;
+        dims_meta = pass.dims_meta;
         items = pass.items;
         bounds = pass.bounds;
         detail = pass.detail;
@@ -1270,6 +1304,9 @@ pub fn build_with<'a>(
         scale_text = rs.scale_text;
         let pass = rs.pass;
         unverified = pass.unverified;
+        unverified_count = pass.unverified_count;
+        notes_meta = pass.notes_meta;
+        dims_meta = pass.dims_meta;
         items = pass.items;
         bounds = pass.bounds;
         detail = pass.detail;
@@ -1356,6 +1393,9 @@ pub fn build_with<'a>(
                 items = all;
                 bounds = b;
                 unverified = un;
+                unverified_count = env.unverified_count;
+                notes_meta = core::mem::take(&mut env.notes_meta);
+                dims_meta = core::mem::take(&mut env.dims_meta);
                 crop_out = res.crop;
                 detail = det;
                 fit = fit_t;
@@ -1402,10 +1442,13 @@ pub fn build_with<'a>(
     d.scale_label = label;
     d.sheet_no = meta_string(doc, "sheet").to_string();
     d.date = meta_string(doc, "date").to_string();
-    d.code_basis = code_basis(doc);
+    d.code_basis = code_basis(doc, st);
     d.crop = crop_out;
     d.detail_bounds = detail;
     d.has_unverified = unverified;
+    d.unverified_count = unverified_count;
+    d.notes_meta = notes_meta;
+    d.dims_meta = dims_meta;
     d.author = meta_string(doc, "author").to_string();
     d.project = meta_string(doc, "project").to_string();
     d.doc_title = doc.get("title").and_then(Value::str).unwrap_or("").to_string();

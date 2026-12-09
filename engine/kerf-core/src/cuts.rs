@@ -14,8 +14,8 @@ use alloc::vec::Vec;
 
 const FLAT_TOL: f64 = geom::FLAT_TOL;
 const SEAT_TOL: f64 = 1.0 / 32.0;
-const TYPES: [&str; 8] = ["square", "plumb", "level", "bevel", "trim", "birdmouth", "notch", "hole"];
-const CUTS_FIX: &str = "\"cuts\": [{\"type\": \"birdmouth\", \"on\": \"top_plate\", \"tail\": 12}, {\"type\": \"plumb\", \"end\": \"start\"}, {\"type\": \"trim\", \"end\": \"end\", \"to\": \"ridge\"}, {\"type\": \"notch\", \"at\": \"top_right\", \"w\": 3.5, \"d\": 1.5}, {\"type\": \"notch\", \"by\": \"top_plate\"}, {\"type\": \"hole\", \"d\": 2, \"x\": 30}] (`kerf schema cuts`)";
+const TYPES: [&str; 9] = ["square", "plumb", "level", "bevel", "trim", "birdmouth", "notch", "hole", "curve"];
+const CUTS_FIX: &str = "\"cuts\": [{\"type\": \"birdmouth\", \"on\": \"top_plate\", \"tail\": 12}, {\"type\": \"plumb\", \"end\": \"start\"}, {\"type\": \"trim\", \"end\": \"end\", \"to\": \"ridge\"}, {\"type\": \"notch\", \"at\": \"top_right\", \"w\": 3.5, \"d\": 1.5}, {\"type\": \"notch\", \"by\": \"top_plate\"}, {\"type\": \"hole\", \"d\": 2, \"x\": 30}, {\"type\": \"curve\", \"end\": \"end\", \"edge\": \"bottom\", \"length\": 12, \"depth\": 3.5, \"shape\": \"concave\"}] (`kerf schema cuts`)";
 const PLACE_KEYS: [&str; 6] = ["at", "length", "until", "rotate", "slope", "mirror"];
 
 #[derive(Clone, Copy)]
@@ -372,6 +372,23 @@ struct Bird {
     hdir: V2,
 }
 
+#[derive(Clone, Copy)]
+enum CurveShape {
+    Concave,
+    Convex,
+    Ogee,
+    Chamfer,
+}
+
+#[derive(Clone, Copy)]
+struct Curve {
+    end_right: bool,
+    top: bool,
+    length: f64,
+    depth: f64,
+    shape: CurveShape,
+}
+
 pub struct Plan {
     frame: Frame,
     vref: f64,
@@ -379,6 +396,7 @@ pub struct Plan {
     ends: [(End, Option<usize>); 2],
     notches: Vec<Notch>,
     holes: Vec<Hole>,
+    curves: Vec<Curve>,
     bird: Option<Bird>,
     two: bool,
 }
@@ -543,8 +561,17 @@ pub fn prepare(
             }
         }
     }
-    let mut plan =
-        Plan { frame, vref, angle, ends, notches: Vec::new(), holes: Vec::new(), bird: None, two: two.is_some() };
+    let mut plan = Plan {
+        frame,
+        vref,
+        angle,
+        ends,
+        notches: Vec::new(),
+        holes: Vec::new(),
+        curves: Vec::new(),
+        bird: None,
+        two: two.is_some(),
+    };
     let list: &[Value] = match cv {
         None => &[],
         Some(v) => match v.arr() {
@@ -849,6 +876,7 @@ fn allowed(ty: &str) -> &'static [&'static str] {
         "trim" => &["type", "end", "to"],
         "birdmouth" => &["type", "on", "seat", "heel", "tail"],
         "hole" => &["type", "d", "x", "y"],
+        "curve" => &["type", "end", "edge", "length", "depth", "shape"],
         _ => &["type", "by", "at", "w", "d", "x"],
     }
 }
@@ -886,7 +914,8 @@ fn read_cut(
         );
         return Err(());
     };
-    if matches!(ty, "birdmouth" | "notch" | "hole") && node.get("type").and_then(Value::str) == Some("panel") {
+    if matches!(ty, "birdmouth" | "notch" | "hole" | "curve") && node.get("type").and_then(Value::str) == Some("panel")
+    {
         err(
             scene,
             id,
@@ -911,6 +940,7 @@ fn read_cut(
         "birdmouth" => read_birdmouth(scene, id, node, path, k, e, plan, up, xw),
         "notch" => read_notch(scene, id, path, k, e, plan),
         "hole" => read_hole(scene, id, path, k, e, plan),
+        "curve" => read_curve(scene, id, path, k, e, plan),
         _ => {
             let end = e.get("end").and_then(Value::str);
             let which: &[usize] = match end {
@@ -1355,6 +1385,118 @@ fn read_notch(scene: &Scene, id: &str, path: &str, k: usize, e: &Value, plan: &m
     Ok(())
 }
 
+fn read_curve(scene: &Scene, id: &str, path: &str, k: usize, e: &Value, plan: &mut Plan) -> Result<(), ()> {
+    let f = plan.frame;
+    let end_right = match e.get("end").and_then(Value::str) {
+        None | Some("end") => true,
+        Some("start") => false,
+        Some(_) => {
+            err(
+                scene,
+                id,
+                &format!("{path}/end"),
+                format!("'{id}' cuts[{k}] (curve): end must be \"start\" or \"end\""),
+                "{\"type\": \"curve\", \"end\": \"end\", \"edge\": \"bottom\", \"length\": 12, \"depth\": 3.5, \"shape\": \"concave\"}",
+            );
+            return Err(());
+        }
+    };
+    let top = match e.get("edge").and_then(Value::str) {
+        None | Some("bottom") => false,
+        Some("top") => true,
+        Some(_) => {
+            err(
+                scene,
+                id,
+                &format!("{path}/edge"),
+                format!("'{id}' cuts[{k}] (curve): edge must be \"bottom\" or \"top\""),
+                "{\"type\": \"curve\", \"end\": \"end\", \"edge\": \"bottom\", \"length\": 12, \"depth\": 3.5, \"shape\": \"concave\"}",
+            );
+            return Err(());
+        }
+    };
+    let shape = match e.get("shape").and_then(Value::str) {
+        None | Some("concave") => CurveShape::Concave,
+        Some("convex") => CurveShape::Convex,
+        Some("ogee") => CurveShape::Ogee,
+        Some("chamfer") => CurveShape::Chamfer,
+        Some(_) => {
+            err(
+                scene,
+                id,
+                &format!("{path}/shape"),
+                format!("'{id}' cuts[{k}] (curve): shape must be \"concave\", \"convex\", \"ogee\" or \"chamfer\""),
+                "{\"type\": \"curve\", \"end\": \"end\", \"edge\": \"bottom\", \"length\": 12, \"depth\": 3.5, \"shape\": \"ogee\"}",
+            );
+            return Err(());
+        }
+    };
+    let Some(length) = len_field(scene, id, path, e, "length", true)? else {
+        err(
+            scene,
+            id,
+            &format!("{path}/length"),
+            format!("'{id}' cuts[{k}] (curve): length is required (distance along the member from the end)"),
+            "{\"type\": \"curve\", \"end\": \"end\", \"edge\": \"bottom\", \"length\": 12, \"depth\": 3.5, \"shape\": \"concave\"}",
+        );
+        return Err(());
+    };
+    let Some(depth) = len_field(scene, id, path, e, "depth", true)? else {
+        err(
+            scene,
+            id,
+            &format!("{path}/depth"),
+            format!("'{id}' cuts[{k}] (curve): depth is required (vertical cut depth at the tip)"),
+            "{\"type\": \"curve\", \"end\": \"end\", \"edge\": \"bottom\", \"length\": 12, \"depth\": 3.5, \"shape\": \"concave\"}",
+        );
+        return Err(());
+    };
+    if length >= f.len - 1e-3 || depth >= f.h - 1e-3 {
+        err(
+            scene,
+            id,
+            path,
+            format!(
+                "'{id}' cuts[{k}] (curve): a {} x {} curve does not fit the member ({} long, {} deep)",
+                fmt_ft_in(length),
+                fmt_ft_in(depth),
+                fmt_ft_in(f.len),
+                fmt_ft_in(f.h)
+            ),
+            "make length shorter than the member and depth shallower than the member",
+        );
+        return Err(());
+    }
+    plan.curves.push(Curve { end_right, top, length, depth, shape });
+    Ok(())
+}
+
+fn curve_cutout(cv: &Curve, f: &Frame, u_lo: f64, u_hi: f64, vlo: f64, vhi: f64) -> Vec<V2> {
+    let steps: usize = if matches!(cv.shape, CurveShape::Chamfer) { 1 } else { 16 };
+    let mut pts = Vec::with_capacity(steps + 4);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let r = match cv.shape {
+            CurveShape::Concave => cv.depth * math::sqrt((1.0 - (1.0 - t) * (1.0 - t)).max(0.0)),
+            CurveShape::Convex => cv.depth * (1.0 - math::sqrt((1.0 - t * t).max(0.0))),
+            CurveShape::Ogee => cv.depth * 0.5 * (1.0 - math::cos(core::f64::consts::PI * t)),
+            CurveShape::Chamfer => cv.depth * t,
+        };
+        let u = if cv.end_right { f.len - cv.length + t * cv.length } else { cv.length * (1.0 - t) };
+        let v = if cv.top { f.h - r } else { r };
+        pts.push(V2::init(u, v));
+    }
+    let u_ext = if cv.end_right { u_hi } else { u_lo };
+    let u_base = if cv.end_right { f.len - cv.length } else { cv.length };
+    let v_tip = if cv.top { f.h - cv.depth } else { cv.depth };
+    let v_ext = if cv.top { vhi } else { vlo };
+    pts.push(V2::init(u_ext, v_tip));
+    pts.push(V2::init(u_ext, v_ext));
+    pts.push(V2::init(u_base, v_ext));
+    clip::orient_ccw(&mut pts);
+    pts
+}
+
 #[derive(Clone, Copy)]
 struct Line {
     p: V2,
@@ -1649,6 +1791,9 @@ pub fn apply(scene: &Scene, id: &str, node: &Value, plan: &Plan, built: &mut Bui
         let mut ring = geom::flatten_loop(&model::circle_loop(h.c.x, h.c.y, h.d / 2.0), FLAT_TOL);
         clip::orient_ccw(&mut ring);
         notch_polys.push(ring);
+    }
+    for cv in &plan.curves {
+        notch_polys.push(curve_cutout(cv, &f, lo - 1.0, hi + 1.0, vlo, vhi));
     }
     for np in &notch_polys {
         region = clip::boolean(&region, core::slice::from_ref(np), Op::Diff);

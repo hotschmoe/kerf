@@ -7,6 +7,31 @@ Drawing IR on every view, the CLI ergonomics and the `kerf serve` smoke tests we
 history). `README.md` is the short version of this file, `PERF.md` has the numbers.
 
 
+## Archicad DXF export, font calibration, split-face CMU, curved timber & 2024 code defaults (SPEC 37)
+
+- Archicad DXF target (`--target archicad`, API `target: "archicad"`, `export_meta`): emits `MTEXT` (never fragmented
+  single-line `TEXT`, group `71` attachment 1/3/5/8, explicit `\P` breaks chunked at 250 bytes, group `44` scaled to
+  DXF's 5/3 baseline pitch), flattens circular/bulge `HATCH` boundaries into single-loop simple polygons (`>= 3`
+  vertices, 16-gon solid dots, `72 = 0`) for Tapir `CreateHatches` while retaining patterned hatch names and
+  `LWPOLYLINE` batt bulge arcs, preserves model inches (`$INSUNITS = 1`), natural `(0, 0)` origin, and `S-DETL-*` /
+  `S-ANNO-*` layers, and auto-writes companion `<out>.meta.json` (schema `1.0`).
+- `--no-titleblock` omits the entire `S-ANNO-TTLB` layer (`title:*`, `footnote`, `sheet`) and recomputes bounds/layers.
+- Universal DXF fix: `$EXTMIN` / `$EXTMAX` now include full rendered text bounding boxes (all 137 golden `.dxf`
+  extents refreshed cleanly).
+- Font metric calibration & workspace code defaults: `kerfstyle.json` adds `text.width_factor` (layout + DXF STYLE
+  group `41`), `text.mono_width_ratio`, and `citations.jurisdiction` fallback. `--font-metrics archicad-consolas`
+  (auto-applied by `--target archicad` unless the style sets `mono_width_ratio`) calibrates to Archicad 26 5.5 pt
+  Consolas (`1.9403 mm` cap height, `0.82` advance ratio, `1.60` line spacing, `>= 1.0 * h` note gap).
+- 2024 IRC / 2024 IBC defaults updated in `cli-guide.md`, `REFERENCE-CONTENT.md`, `schema.rs`, `schema_fields.rs`, and
+  `validate.rs` (`2024 IRC R304.1 / 2021 IRC R317.1`, with Ch. 3 renumbering documented; no city/county presets).
+- Geometry & hardware: `cmu_wall` `face: "split_face"` (`exterior: "left"|"right"|"both"`), `lumber` `cuts`
+  `type: "curve"` (`concave|convex|ogee|chamfer`), `solid` `grain: true`, `connector` `LPC` post-cap series,
+  `anchor_bolt` `@tip` / `@embed_end` anchors, and tightened short `kerf guide` (11,278 bytes, limit 12,288) surfacing
+  native hardware/fasteners/CMU features above `<!-- FULL -->`.
+- Measured sizes via `tools/size_report.sh`: `engine/dist/kerf.wasm` 1,911,761 raw / 744,748 gzip-9 / 598,389
+  Brotli-11 bytes (no `wasm-opt`).
+
+
 ## v0.2.0-beta.5 integration (SPEC 33–36)
 
 The sheets, hardware, concrete and round-2 branches are integrated in the working tree; the orchestrator owns

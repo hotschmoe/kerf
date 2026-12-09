@@ -307,7 +307,7 @@ const fn ser(
     Series { prefix, kind, mount, gauge, width, desc }
 }
 
-pub const SERIES: [Series; 71] = [
+pub const SERIES: [Series; 72] = [
     ser("LUS", "hanger", "face", 18, 0.0, "face-mount joist hanger"),
     ser("MUS", "hanger", "face", 18, 0.0, "face-mount joist hanger"),
     ser("HUS", "hanger", "face", 16, 0.0, "heavy face-mount hanger"),
@@ -337,6 +337,7 @@ pub const SERIES: [Series; 71] = [
     ser("BC", "post_cap", "", 18, 0.0, "post cap / base"),
     ser("AC", "post_cap", "", 18, 0.0, "adjustable post cap"),
     ser("LCE", "post_cap", "", 20, 0.0, "post cap"),
+    ser("LPC", "post_cap", "", 18, 0.0, "light post cap"),
     ser("PC", "post_cap", "", 12, 0.0, "post cap"),
     ser("ABU", "post_base", "", 12, 0.0, "adjustable standoff post base"),
     ser("ABA", "post_base", "", 16, 0.0, "adjustable post base"),
@@ -547,7 +548,7 @@ pub static ENTRIES: [Entry; 23] = [
         ty: Type::AnchorBolt,
         summary: "Anchor bolt in the XY plane at a z (hook, nut, washer; leveling nut, adhesive).",
         parts: "shank, nut, washer (wedge adds clip; screw has threads, washer, head instead of nut; leveling_nut adds leveling_nut, leveling_washer; adhesive adds adhesive, the filled hole)",
-        anchors: "9 box anchors + top_of_concrete (where the bolt meets the host top surface, local (0,0))",
+        anchors: "9 box anchors + top_of_concrete (where the bolt meets the host top surface, local (0,0)), tip and embed_end (embedded tip at local (0, -embed) for embedment dimensions)",
         draws: "Embedded steel, natural z thickness = diameter. The placement anchor DEFAULTS to top_of_concrete, so `\"at\": {\"to\": \"cmu@top_center\"}` seats the bolt in the top surface, projection up (you do not set `anchor`). z follows the first document section/elevation's cut_z only when included there; other scenarios default to z=0; explicit `z` sets physical depth. `array` {axis z, count, spacing} draws bolts @ spacing in iso/3D (one is cut in section). Through a base plate: `\"plate\": \"<id>\"` seats the washer and nut on the plate at the rod and fits `projection`; `leveling_nut: true` adds a nut and washer under the plate; `plate_washer` \"3x3x1/4\" replaces the round washer; `hook: \"adhesive\"` draws the drilled hole filled (grout hatch).",
         example: "{\"id\":\"anchor_bolt\",\"type\":\"anchor_bolt\",\"diameter\":0.5,\"embed\":7,\"projection\":2.75,\"hook\":\"J\",\"at\":{\"to\":[3,0]}}",
         traits: Traits { default_anchor: "top_of_concrete", ..Traits::NONE },

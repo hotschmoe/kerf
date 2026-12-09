@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const EXAMPLE_DOC: &str = concat!(
-    r#"{"kerf":"0.1","id":"wall-at-sill","title":"WALL AT P.T. SILL","meta":{"jurisdiction":{"code":"IRC","edition":2021}},"run":[-24,24],"#,
+    r#"{"kerf":"0.1","id":"wall-at-sill","title":"WALL AT P.T. SILL","meta":{"jurisdiction":{"code":"IRC","edition":2024}},"run":[-24,24],"#,
     "\n",
     r#""components":["#,
     "\n",
@@ -22,7 +22,7 @@ pub const EXAMPLE_DOC: &str = concat!(
     "\n",
     r#""annotations":["#,
     "\n",
-    r#"{"id":"n_sill","type":"note","text":"2X6 P.T. SILL PLATE","target":"sill","cite":[{"code":"IRC","edition":2021,"section":"R317.1","title":"Location required","status":"suggested"}]},"#,
+    r#"{"id":"n_sill","type":"note","text":"2X6 P.T. SILL PLATE","target":"sill","cite":[{"code":"IRC","edition":2024,"section":"R304.1","title":"Location required","status":"suggested"}]},"#,
     "\n",
     r#"{"id":"n_stud","type":"note","text":"2X6 STUDS @ 16\" O.C.","target":"stud"},"#,
     "\n",

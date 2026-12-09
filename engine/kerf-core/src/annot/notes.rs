@@ -2,7 +2,7 @@ use super::text::{ascii_fold, ascii_fold_flag, layer_name, path_item, text_item,
 use super::{Env, Landing};
 use crate::catalog::Type;
 use crate::clip;
-use crate::drawing::{Align, FillItem, Item, PathItem, TextItem, VAlign};
+use crate::drawing::{Align, FillItem, Item, NoteMeta, PathItem, TextItem, VAlign};
 use crate::font::Font;
 use crate::geom::{self, Box, Pt, V2};
 use crate::house;
@@ -1093,6 +1093,31 @@ pub fn emit_notes(env: &mut Env, notes: &[NoteIn], prep: &NotePrep, r: &route::L
             src: String::from(n.id),
             loops: alloc::vec![tri],
         }));
+        let (bw, bh) = prep.sizes.get(i).copied().unwrap_or_default();
+        let (align_s, anchor_s, anchor_xy) = if prep.keyed {
+            ("Center", "MiddleMiddle", [px + 0.5 * bw, ptop - 0.5 * bh])
+        } else if left {
+            ("Right", "RightTop", [px + bw, ptop])
+        } else {
+            ("Left", "LeftTop", [px, ptop])
+        };
+        let folded_lines: Vec<String> = lines.iter().map(|ln| ascii_fold(ln)).collect();
+        env.notes_meta.push(NoteMeta {
+            id: n.id.to_string(),
+            text: ascii_fold(&n.text),
+            lines: folded_lines,
+            side: if left { "left".to_string() } else { "right".to_string() },
+            align: align_s.to_string(),
+            anchor_type: anchor_s.to_string(),
+            anchor_xy_in: anchor_xy,
+            bbox_in: [px, ptop - bh, px + bw, ptop],
+            leader_pts_in: alloc::vec![[land.x, land.y], [l[1].x, l[1].y], [start.x, start.y]],
+            target: n.member.to_string(),
+            h,
+            box_w: bw,
+            layer: String::from(layer_name(env, LayerKey::Notes)),
+            pen: Pen::Anno,
+        });
     }
 }
 
@@ -1315,9 +1340,12 @@ pub fn note_text(env: &mut Env, text: &str, cites: &[Value]) -> String {
                 rest = &rest[ch.len_utf8()..];
             }
         }
-        if status != "verified" && env.style.cite_flag_unverified {
-            s.push_str(&env.style.cite_flag);
-            env.unverified = true;
+        if status != "verified" {
+            env.unverified_count += 1;
+            if env.style.cite_flag_unverified {
+                s.push_str(&env.style.cite_flag);
+                env.unverified = true;
+            }
         }
     }
     s

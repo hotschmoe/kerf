@@ -1,10 +1,20 @@
-use crate::drawing::{Align, Drawing, FillItem, HatchItem, Item, PathItem, TextItem, VAlign};
-use crate::geom::{self, Pt};
+use crate::annot::text::text_poly;
+use crate::drawing::{Align, Drawing, FillItem, HatchItem, Item, NoteMeta, PathItem, TextItem, VAlign};
+use crate::font::Font;
+use crate::geom::{self, Pt, V2};
 use crate::json;
-use crate::pen::Pen;
+use crate::math;
+use crate::pen::{LayerKey, Pen};
 use crate::style::Style;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::f64::consts::PI;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DxfTarget {
+    Standard,
+    Archicad,
+}
 
 const MODEL_SPACE_HANDLE: &str = "1F";
 const PAPER_SPACE_HANDLE: &str = "1B";
@@ -157,6 +167,68 @@ fn lwpoly(w: &mut Writer, layer: &str, lw: i32, lt: Option<&str>, closed: bool, 
     }
 }
 
+fn flatten_hatch_loop(l: &[Pt]) -> Option<Vec<Pt>> {
+    let mut raw: Vec<Pt> = Vec::new();
+    if l.len() == 2 && (l[0].b.abs() - 1.0).abs() < 1e-3 && (l[1].b.abs() - 1.0).abs() < 1e-3 {
+        let cx = 0.5 * (l[0].x + l[1].x);
+        let cy = 0.5 * (l[0].y + l[1].y);
+        let r = l[0].v().dist(l[1].v()) * 0.5;
+        if r <= 1e-6 {
+            return None;
+        }
+        let sgn = if l[0].b >= 0.0 { 1.0 } else { -1.0 };
+        let a0 = math::atan2(l[0].y - cy, l[0].x - cx);
+        for i in 0..16 {
+            let ang = a0 + sgn * (f64::from(i) * 2.0 * PI / 16.0);
+            raw.push(Pt::new(cx + r * math::cos(ang), cy + r * math::sin(ang)));
+        }
+    } else if l.iter().any(|p| p.b != 0.0) {
+        let n = l.len();
+        for i in 0..n {
+            let a = l[i];
+            let b = l[(i + 1) % n];
+            raw.push(Pt::new(a.x, a.y));
+            if a.b != 0.0 {
+                let sweep = 4.0 * math::atan(a.b);
+                let steps = (math::ceil(sweep.abs() / (PI / 8.0)) as usize).max(2);
+                let d = a.v().dist(b.v());
+                if d > 1e-9 {
+                    let mid = a.v().mid(b.v());
+                    let dir = b.v().sub(a.v()).scale(1.0 / d);
+                    let perp = V2::init(-dir.y, dir.x);
+                    let h = d * (1.0 - a.b * a.b) / (4.0 * a.b);
+                    let c = mid.add(perp.scale(h));
+                    let r = a.v().dist(c);
+                    let a0 = math::atan2(a.y - c.y, a.x - c.x);
+                    for s in 1..steps {
+                        let ang = a0 + sweep * (s as f64 / steps as f64);
+                        raw.push(Pt::new(c.x + r * math::cos(ang), c.y + r * math::sin(ang)));
+                    }
+                }
+            }
+        }
+    } else {
+        raw.extend(l.iter().map(|p| Pt::new(p.x, p.y)));
+    }
+    let mut clean: Vec<Pt> = Vec::with_capacity(raw.len());
+    for p in raw {
+        if clean.last().is_none_or(|q| q.v().dist(p.v()) > 1e-6) {
+            clean.push(p);
+        }
+    }
+    while clean.len() > 1 && clean.first().is_some_and(|a| clean.last().is_some_and(|b| a.v().dist(b.v()) <= 1e-6)) {
+        clean.pop();
+    }
+    if clean.len() < 3 {
+        return None;
+    }
+    let vs: Vec<V2> = clean.iter().map(|p| p.v()).collect();
+    if geom::signed_area_v(&vs).abs() <= 1e-8 {
+        return None;
+    }
+    Some(clean)
+}
+
 fn hatch_boundary(w: &mut Writer, loops: &[Vec<Pt>]) {
     w.i(91, loops.len() as i64);
     for (k, l) in loops.iter().enumerate() {
@@ -176,6 +248,16 @@ fn hatch_boundary(w: &mut Writer, loops: &[Vec<Pt>]) {
     }
 }
 
+fn hatch_boundary_simple(w: &mut Writer, l: &[Pt]) {
+    w.lit(&[(91, "1"), (92, "3"), (72, "0"), (73, "1")]);
+    w.i(93, l.len() as i64);
+    for p in l {
+        w.f(10, p.x);
+        w.f(20, p.y);
+    }
+    w.lit(&[(97, "0")]);
+}
+
 fn hatch_header(w: &mut Writer, layer: &str, lw: i32, name: &str, solid: bool) {
     entity_header(w, "HATCH", layer, lw, None);
     w.lit(&[(100, "AcDbHatch"), (10, "0"), (20, "0"), (30, "0"), (210, "0"), (220, "0"), (230, "1")]);
@@ -190,15 +272,28 @@ struct Entities {
     ext: geom::Box,
 }
 
-fn entities(d: &Drawing<'_>) -> Entities {
+fn entities(d: &Drawing<'_>, font: &Font, target: DxfTarget) -> Entities {
     let mut w = Writer::new();
     let mut ext = geom::Box::default();
+    let mut emitted_notes: Vec<&str> = Vec::new();
     for item in &d.items {
         match item {
             Item::Path(p) => path_entity(&mut w, d.style, p, &mut ext),
-            Item::Fill(f) => fill_entity(&mut w, d.style, f, &mut ext),
-            Item::Hatch(h) => hatch_entity(&mut w, d, h, &mut ext),
-            Item::Text(t) => text_entity(&mut w, d.style, t, &mut ext),
+            Item::Fill(f) => fill_entity(&mut w, d.style, f, target, &mut ext),
+            Item::Hatch(h) => hatch_entity(&mut w, d, h, target, &mut ext),
+            Item::Text(t) => match target {
+                DxfTarget::Standard => text_entity(&mut w, d.style, font, t, &mut ext),
+                DxfTarget::Archicad => {
+                    if let Some(nm) = d.notes_meta.iter().find(|nm| nm.id == t.src) {
+                        if !emitted_notes.contains(&nm.id.as_str()) {
+                            emitted_notes.push(nm.id.as_str());
+                            mtext_note_entity(&mut w, d.style, nm, &mut ext);
+                        }
+                    } else {
+                        mtext_single_entity(&mut w, d.style, font, t, &mut ext);
+                    }
+                }
+            },
             Item::Region(_) => {}
         }
     }
@@ -214,7 +309,17 @@ fn path_entity(w: &mut Writer, st: &Style, p: &PathItem, ext: &mut geom::Box) {
     ext.add_box(geom::points_box(&p.pts));
 }
 
-fn fill_entity(w: &mut Writer, st: &Style, f: &FillItem, ext: &mut geom::Box) {
+fn fill_entity(w: &mut Writer, st: &Style, f: &FillItem, target: DxfTarget, ext: &mut geom::Box) {
+    if target == DxfTarget::Archicad {
+        let Some(outer) = f.loops.first().and_then(|l| flatten_hatch_loop(l)) else {
+            return;
+        };
+        hatch_header(w, &f.layer, lineweight_for(st.pen_width_mm(Pen::Cut)), "SOLID", true);
+        hatch_boundary_simple(w, &outer);
+        w.lit(&[(75, "0"), (76, "1"), (98, "0")]);
+        ext.add_box(geom::points_box(&outer));
+        return;
+    }
     hatch_header(w, &f.layer, lineweight_for(st.pen_width_mm(Pen::Cut)), "SOLID", true);
     hatch_boundary(w, &f.loops);
     w.lit(&[(75, "0"), (76, "1"), (98, "0")]);
@@ -223,13 +328,25 @@ fn fill_entity(w: &mut Writer, st: &Style, f: &FillItem, ext: &mut geom::Box) {
     }
 }
 
-fn hatch_entity(w: &mut Writer, d: &Drawing<'_>, h: &HatchItem, ext: &mut geom::Box) {
+fn hatch_entity(w: &mut Writer, d: &Drawing<'_>, h: &HatchItem, target: DxfTarget, ext: &mut geom::Box) {
     if h.loops.is_empty() {
         return;
     }
     let st = d.style;
+    let simple = if target == DxfTarget::Archicad {
+        let Some(outer) = h.loops.first().and_then(|l| flatten_hatch_loop(l)) else {
+            return;
+        };
+        Some(outer)
+    } else {
+        None
+    };
     hatch_header(w, &h.layer, lineweight_for(st.pen_width_mm(h.pen)), &h.pattern, false);
-    hatch_boundary(w, &h.loops);
+    if let Some(ref outer) = simple {
+        hatch_boundary_simple(w, outer);
+    } else {
+        hatch_boundary(w, &h.loops);
+    }
     w.lit(&[(75, "0"), (76, "1")]);
     w.f(52, h.angle);
     w.lit(&[(41, "1"), (77, "0")]);
@@ -251,12 +368,103 @@ fn hatch_entity(w: &mut Writer, d: &Drawing<'_>, h: &HatchItem, ext: &mut geom::
         w.i(78, 0);
     }
     w.lit(&[(98, "0")]);
-    for l in &h.loops {
-        ext.add_box(geom::points_box(l));
+    if let Some(ref outer) = simple {
+        ext.add_box(geom::points_box(outer));
+    } else {
+        for l in &h.loops {
+            ext.add_box(geom::points_box(l));
+        }
     }
 }
 
-fn text_entity(w: &mut Writer, st: &Style, t: &TextItem, ext: &mut geom::Box) {
+fn mtext_payload(w: &mut Writer, text: &str) {
+    let encoded = text.replace('°', "%%d");
+    let mut rest = encoded.as_str();
+    while rest.len() > 250 {
+        let mut split = 250;
+        while split > 0 && !rest.is_char_boundary(split) {
+            split -= 1;
+        }
+        w.s(3, &rest[..split]);
+        rest = &rest[split..];
+    }
+    w.s(1, rest);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_mtext(
+    w: &mut Writer,
+    st: &Style,
+    layer: &str,
+    pen: Pen,
+    ax: f64,
+    ay: f64,
+    h: f64,
+    box_w: f64,
+    attach: i64,
+    rot: f64,
+    text: &str,
+) {
+    entity_header(w, "MTEXT", layer, lineweight_for(st.pen_width_mm(pen)), None);
+    w.lit(&[(100, "AcDbMText")]);
+    w.f(10, ax);
+    w.f(20, ay);
+    w.lit(&[(30, "0")]);
+    w.f(40, h);
+    // Slight headroom on reference rectangle width prevents secondary wrapping in DXF viewers
+    // while keeping explicit \P line breaks authoritative.
+    w.f(41, if box_w > 0.0 { box_w * 1.25 } else { 0.0 });
+    w.i(71, attach);
+    w.lit(&[(72, "5")]);
+    mtext_payload(w, text);
+    w.s(7, &st.dxf_style);
+    if rot != 0.0 {
+        w.f(50, rot);
+    }
+    w.lit(&[(73, "1")]);
+    // DXF MTEXT group 44 multiplies the standard 5/3 (1.6667x) baseline pitch.
+    w.f(44, st.line_spacing * 0.6);
+}
+
+fn mtext_note_entity(w: &mut Writer, st: &Style, nm: &NoteMeta, ext: &mut geom::Box) {
+    if nm.lines.is_empty() {
+        return;
+    }
+    let attach = match nm.anchor_type.as_str() {
+        "LeftTop" => 1,
+        "RightTop" => 3,
+        "MiddleMiddle" => 5,
+        "MiddleBottom" => 8,
+        _ => 1,
+    };
+    let joined = nm.lines.join("\\P");
+    emit_mtext(w, st, &nm.layer, nm.pen, nm.anchor_xy_in[0], nm.anchor_xy_in[1], nm.h, nm.box_w, attach, 0.0, &joined);
+    ext.add_point(nm.bbox_in[0], nm.bbox_in[1]);
+    ext.add_point(nm.bbox_in[2], nm.bbox_in[3]);
+}
+
+fn mtext_single_entity(w: &mut Writer, st: &Style, font: &Font, t: &TextItem, ext: &mut geom::Box) {
+    if t.s.is_empty() {
+        return;
+    }
+    let ang = t.rot * (PI / 180.0);
+    let up = V2::init(-math::sin(ang), math::cos(ang));
+    let (attach, ax, ay) = match (t.align, t.valign) {
+        (Align::Center, VAlign::Baseline) => (8, t.x, t.y),
+        (Align::Center, VAlign::Middle) => (5, t.x, t.y),
+        (Align::Left, VAlign::Baseline) => (1, t.x + up.x * t.h, t.y + up.y * t.h),
+        (Align::Right, VAlign::Baseline) => (3, t.x + up.x * t.h, t.y + up.y * t.h),
+        (Align::Left, VAlign::Middle) => (1, t.x + up.x * 0.5 * t.h, t.y + up.y * 0.5 * t.h),
+        (Align::Right, VAlign::Middle) => (3, t.x + up.x * 0.5 * t.h, t.y + up.y * 0.5 * t.h),
+    };
+    let bw = font.width(&t.s, t.h);
+    emit_mtext(w, st, &t.layer, t.pen, ax, ay, t.h, bw, attach, t.rot, &t.s);
+    for p in text_poly(font, t, 0.0) {
+        ext.add_point(p.x, p.y);
+    }
+}
+
+fn text_entity(w: &mut Writer, st: &Style, font: &Font, t: &TextItem, ext: &mut geom::Box) {
     if t.s.is_empty() {
         return;
     }
@@ -290,7 +498,9 @@ fn text_entity(w: &mut Writer, st: &Style, t: &TextItem, ext: &mut geom::Box) {
     if va != 0 {
         w.i(73, va);
     }
-    ext.add_point(t.x, t.y);
+    for p in text_poly(font, t, 0.0) {
+        ext.add_point(p.x, p.y);
+    }
 }
 
 fn header(o: &mut Writer, ext: &geom::Box, handle_seed: u32) {
@@ -486,7 +696,9 @@ fn table_style(o: &mut Writer, st: &Style) {
         (100, "AcDbTextStyleTableRecord"),
     ]);
     o.s(2, &st.dxf_style);
-    o.lit(&[(70, "0"), (40, "0"), (41, "1"), (50, "0"), (71, "0"), (42, "0.2")]);
+    o.lit(&[(70, "0"), (40, "0")]);
+    o.f(41, st.text_width_factor);
+    o.lit(&[(50, "0"), (71, "0"), (42, "0.2")]);
     o.s(3, &st.dxf_font);
     o.lit(&[(4, ""), (0, "ENDTAB")]);
 }
@@ -651,8 +863,13 @@ fn objects_section(o: &mut Writer) {
     ]);
 }
 
-pub fn render(d: &Drawing<'_>) -> Vec<u8> {
-    let ent = entities(d);
+#[allow(dead_code)]
+pub fn render(d: &Drawing<'_>, font: &Font) -> Vec<u8> {
+    render_with(d, font, DxfTarget::Standard)
+}
+
+pub fn render_with(d: &Drawing<'_>, font: &Font, target: DxfTarget) -> Vec<u8> {
+    let ent = entities(d, font, target);
     let mut o = Writer::new();
     header(&mut o, &ent.ext, ent.next_handle);
     o.lit(&[(0, "SECTION"), (2, "TABLES")]);
@@ -670,4 +887,201 @@ pub fn render(d: &Drawing<'_>) -> Vec<u8> {
     o.lit(&[(0, "ENDSEC")]);
     objects_section(&mut o);
     o.out
+}
+
+fn push_f4(out: &mut Vec<u8>, x: f64) {
+    let r = math::round(x * 10000.0) / 10000.0;
+    json::push_number(out, if r == 0.0 { 0.0 } else { r });
+}
+
+fn push_f2(out: &mut Vec<u8>, x: f64) {
+    let r = math::round(x * 100.0) / 100.0;
+    json::push_number(out, if r == 0.0 { 0.0 } else { r });
+}
+
+fn push_f1(out: &mut Vec<u8>, x: f64) {
+    let r = math::round(x * 10.0) / 10.0;
+    json::push_number(out, if r == 0.0 { 0.0 } else { r });
+}
+
+fn push_box2(out: &mut Vec<u8>, b: &geom::Box) {
+    out.push(b'[');
+    push_f2(out, b.x0);
+    out.push(b',');
+    push_f2(out, b.y0);
+    out.push(b',');
+    push_f2(out, b.x1);
+    out.push(b',');
+    push_f2(out, b.y1);
+    out.push(b']');
+}
+
+/// Companion `.meta.json` sidecar for CAD/BIM importers (e.g. Archicad Tapir).
+/// Contains exact model and total bounding boxes (excluding `S-ANNO-TTLB`), scale denominator,
+/// paper text height and paper size in mm, unverified citation count, and structured note/dim anchors.
+pub fn meta_json(d: &Drawing<'_>, font: &Font) -> Vec<u8> {
+    let st = d.style;
+    let title_layer = st.layer_name(LayerKey::Title);
+    let notes_layer = st.layer_name(LayerKey::Notes);
+    let dims_layer = st.layer_name(LayerKey::Dims);
+    let mut model_box = geom::Box::default();
+    let mut total_box = geom::Box::default();
+    let add_item_box = |bx: &mut geom::Box, it: &Item| match it {
+        Item::Path(p) if p.closed => bx.add_box(geom::loop_box(&p.pts)),
+        Item::Path(p) => {
+            bx.add_box(geom::points_box(&p.pts));
+            for w in p.pts.windows(2) {
+                geom::seg_box_into(bx, w[0].v(), w[1].v(), w[0].b);
+            }
+        }
+        Item::Fill(f) => {
+            for l in &f.loops {
+                bx.add_box(geom::points_box(l));
+            }
+        }
+        Item::Hatch(h) => {
+            for l in &h.loops {
+                bx.add_box(geom::points_box(l));
+            }
+        }
+        Item::Text(t) => {
+            for p in text_poly(font, t, 0.0) {
+                bx.add_point(p.x, p.y);
+            }
+        }
+        Item::Region(_) => {}
+    };
+    for it in &d.items {
+        let is_title = it.layer() == title_layer
+            || it.src().starts_with("title:")
+            || it.src() == "footnote"
+            || it.src() == "sheet";
+        if is_title {
+            continue;
+        }
+        add_item_box(&mut total_box, it);
+        let is_anno = it.layer() == notes_layer || it.layer() == dims_layer;
+        if !is_anno {
+            add_item_box(&mut model_box, it);
+        }
+    }
+    for nm in &d.notes_meta {
+        total_box.add_point(nm.bbox_in[0], nm.bbox_in[1]);
+        total_box.add_point(nm.bbox_in[2], nm.bbox_in[3]);
+    }
+    if model_box.is_empty() {
+        model_box = if !d.crop.is_empty() { d.crop } else { geom::Box { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } };
+    }
+    if total_box.is_empty() {
+        total_box = model_box;
+    }
+    let pad = [2.0_f64, 2.0_f64];
+    let scale = if d.scale > 0.0 { d.scale } else { 1.0 };
+    let paper_w_mm = ((total_box.width() + 2.0 * pad[0]) / scale) * 25.4;
+    let paper_h_mm = ((total_box.height() + 2.0 * pad[1]) / scale) * 25.4;
+    let paper_text_h_mm = st.text_height_in * 25.4;
+    let title = if d.title.is_empty() { &d.doc_title } else { &d.title };
+
+    let mut out = Vec::new();
+    let s = |out: &mut Vec<u8>, k: &str| out.extend_from_slice(k.as_bytes());
+    s(&mut out, "{\n  \"schema_version\": \"1.0\",\n  \"detail_id\": ");
+    json::write_string(&mut out, &d.doc);
+    s(&mut out, ",\n  \"view_id\": ");
+    json::write_string(&mut out, &d.view);
+    s(&mut out, ",\n  \"title\": ");
+    json::write_string(&mut out, title);
+    s(&mut out, ",\n  \"units\": \"in\",\n  \"scale_label\": ");
+    json::write_string(&mut out, &d.scale_label);
+    s(&mut out, ",\n  \"scale_denom\": ");
+    json::push_number(&mut out, scale);
+    s(&mut out, ",\n  \"paper_text_height_mm\": ");
+    push_f4(&mut out, paper_text_h_mm);
+    s(&mut out, ",\n  \"model_bbox_in\": ");
+    push_box2(&mut out, &model_box);
+    s(&mut out, ",\n  \"total_bbox_in\": ");
+    push_box2(&mut out, &total_box);
+    s(&mut out, ",\n  \"recommended_pad_in\": [2.0, 2.0],\n  \"paper_size_mm\": [");
+    push_f1(&mut out, paper_w_mm);
+    s(&mut out, ", ");
+    push_f1(&mut out, paper_h_mm);
+    s(&mut out, "],\n  \"unverified_citations\": ");
+    push_int(&mut out, i64::from(d.unverified_count));
+    s(&mut out, ",\n  \"notes\": [");
+    for (i, nm) in d.notes_meta.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        s(&mut out, "\n    {\n      \"id\": ");
+        json::write_string(&mut out, &nm.id);
+        s(&mut out, ",\n      \"text\": ");
+        json::write_string(&mut out, &nm.text);
+        s(&mut out, ",\n      \"lines\": [");
+        for (j, ln) in nm.lines.iter().enumerate() {
+            if j > 0 {
+                s(&mut out, ", ");
+            }
+            json::write_string(&mut out, ln);
+        }
+        s(&mut out, "],\n      \"side\": ");
+        json::write_string(&mut out, &nm.side);
+        s(&mut out, ",\n      \"align\": ");
+        json::write_string(&mut out, &nm.align);
+        s(&mut out, ",\n      \"anchor_type\": ");
+        json::write_string(&mut out, &nm.anchor_type);
+        s(&mut out, ",\n      \"anchor_xy_in\": [");
+        push_f2(&mut out, nm.anchor_xy_in[0]);
+        s(&mut out, ", ");
+        push_f2(&mut out, nm.anchor_xy_in[1]);
+        s(&mut out, "],\n      \"bbox_in\": [");
+        push_f2(&mut out, nm.bbox_in[0]);
+        s(&mut out, ", ");
+        push_f2(&mut out, nm.bbox_in[1]);
+        s(&mut out, ", ");
+        push_f2(&mut out, nm.bbox_in[2]);
+        s(&mut out, ", ");
+        push_f2(&mut out, nm.bbox_in[3]);
+        s(&mut out, "],\n      \"leader_pts_in\": [");
+        for (j, pt) in nm.leader_pts_in.iter().enumerate() {
+            if j > 0 {
+                s(&mut out, ", ");
+            }
+            out.push(b'[');
+            push_f2(&mut out, pt[0]);
+            s(&mut out, ", ");
+            push_f2(&mut out, pt[1]);
+            out.push(b']');
+        }
+        s(&mut out, "],\n      \"target\": ");
+        json::write_string(&mut out, &nm.target);
+        s(&mut out, "\n    }");
+    }
+    if !d.notes_meta.is_empty() {
+        s(&mut out, "\n  ");
+    }
+    s(&mut out, "],\n  \"dims\": [");
+    for (i, dm) in d.dims_meta.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        s(&mut out, "\n    {\n      \"id\": ");
+        json::write_string(&mut out, &dm.id);
+        s(&mut out, ",\n      \"text\": ");
+        json::write_string(&mut out, &dm.text);
+        s(&mut out, ",\n      \"anchor_xy_in\": [");
+        push_f2(&mut out, dm.anchor_xy_in[0]);
+        s(&mut out, ", ");
+        push_f2(&mut out, dm.anchor_xy_in[1]);
+        s(&mut out, "],\n      \"rotation_deg\": ");
+        push_f2(&mut out, dm.rotation_deg);
+        s(&mut out, ",\n      \"anchor_type\": ");
+        json::write_string(&mut out, &dm.anchor_type);
+        s(&mut out, ",\n      \"needs_white_halo\": ");
+        s(&mut out, if dm.needs_white_halo { "true" } else { "false" });
+        s(&mut out, "\n    }");
+    }
+    if !d.dims_meta.is_empty() {
+        s(&mut out, "\n  ");
+    }
+    s(&mut out, "]\n}\n");
+    out
 }
